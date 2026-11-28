@@ -3,6 +3,7 @@ import { supabase } from '@/lib/supabase'
 import { usePreviewMode } from '@/store/staffModeStore'
 import type { CatalogTaskAsset } from '@/hooks/useCatalog'
 import { fetchCatalogTaskTexts } from '@/lib/catalogTaskTexts'
+import { ONLINE_HOMEWORK_ATTEMPT_LIMIT, usesOnlineHomework } from '@/lib/onlineHomeworkTopics'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const db = supabase as any
@@ -78,6 +79,7 @@ const EMPTY_PREVIEW_STATE: PreviewTaskState = {
 
 export function useTopicTasks(topicId: string | undefined) {
   const preview = usePreviewMode()
+  const attemptLimit = topicId && usesOnlineHomework(topicId) ? ONLINE_HOMEWORK_ATTEMPT_LIMIT : undefined
   const [baseRows, setBaseRows] = useState<TopicTaskRow[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError]     = useState<string | null>(null)
@@ -150,6 +152,7 @@ export function useTopicTasks(topicId: string | undefined) {
         if (!row.auto_checkable) throw new Error(humanizeTaskError('NOT_AUTO_CHECKABLE'))
         if (row.closed_by) throw new Error(humanizeTaskError('ALREADY_SOLVED'))
         if (row.solution_shown_at) throw new Error(humanizeTaskError('SOLUTION_SHOWN'))
+        if (attemptLimit && row.attempts_count >= attemptLimit) throw new Error(humanizeTaskError('ATTEMPT_LIMIT_REACHED'))
         const { data, error: err } = await db.rpc('preview_task_verdict', {
           p_task_id: row.task_id, p_answer_raw: raw,
         })
@@ -176,7 +179,7 @@ export function useTopicTasks(topicId: string | undefined) {
     } finally {
       setBusy(null)
     }
-  }, [topicId, preview, rows, patchLocal, load])
+  }, [topicId, preview, attemptLimit, rows, patchLocal, load])
 
   const reveal = useCallback(async (itemId: string): Promise<RevealedSolution | null> => {
     if (!topicId) return null
@@ -186,8 +189,9 @@ export function useTopicTasks(topicId: string | undefined) {
       if (preview) {
         const row = rows.find(r => r.item_id === itemId)
         if (!row) throw new Error(humanizeTaskError('ACCESS_DENIED'))
-        // Разбор задачи с коротким ответом — после первой попытки (§176).
-        if (row.auto_checkable && !row.is_correct && row.attempts_count < 1) throw new Error(humanizeTaskError('NOT_ATTEMPTED_YET'))
+        if (row.auto_checkable && !row.is_correct && !row.solution_shown_at && row.attempts_count < (attemptLimit ?? 1)) {
+          throw new Error(humanizeTaskError(attemptLimit ? 'SOLUTION_ATTEMPTS_REQUIRED' : 'NOT_ATTEMPTED_YET'))
+        }
         // Ответ и разбор — с сервера (§262: catalog_task_texts, персоналу —
         // все поля; прямое чтение колонок после 262b закрыто и персоналу).
         const data = (await fetchCatalogTaskTexts([row.task_id])).get(row.task_id)
@@ -217,7 +221,7 @@ export function useTopicTasks(topicId: string | undefined) {
     } finally {
       setBusy(null)
     }
-  }, [topicId, preview, rows, patchLocal, load])
+  }, [topicId, preview, attemptLimit, rows, patchLocal, load])
 
   const closeSelf = useCallback(async (itemId: string) => {
     if (!topicId) return
@@ -245,11 +249,14 @@ export function useTopicTasks(topicId: string | undefined) {
   }, [topicId, preview, rows, patchLocal, load])
 
   const total  = rows.length
-  const solved = useMemo(() => rows.filter(r => r.closed_by !== null).length, [rows])
+  const solved = useMemo(
+    () => rows.filter(r => attemptLimit ? r.is_correct === true : r.closed_by !== null).length,
+    [rows, attemptLimit],
+  )
 
   const reload = useCallback(() => load(), [load])
 
-  return { rows, total, solved, loading, error, busyItem, answer, reveal, closeSelf, reload, preview }
+  return { rows, total, solved, loading, error, busyItem, answer, reveal, closeSelf, reload, preview, attemptLimit }
 }
 
 /**
@@ -303,6 +310,8 @@ function normalizeRow(row: any): TopicTaskRow {
 }
 
 export function humanizeTaskError(message: string): string {
+  if (message.includes('ATTEMPT_LIMIT_REACHED')) return 'Все попытки использованы. Можно посмотреть решение.'
+  if (message.includes('SOLUTION_ATTEMPTS_REQUIRED')) return 'Решение откроется после верного ответа или третьей попытки.'
   if (message.includes('ALREADY_SOLVED'))      return 'Задача уже решена.'
   if (message.includes('NOT_AUTO_CHECKABLE'))  return 'У этой задачи нет короткого ответа — откройте решение и отметьте сами.'
   if (message.includes('AUTO_CHECKABLE'))      return 'Эту задачу закрывает верный ответ, а не отметка.'

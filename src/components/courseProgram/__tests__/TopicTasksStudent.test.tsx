@@ -69,6 +69,7 @@ function makeTasks(rows: TopicTaskRow[], patch: Partial<Tasks> = {}): Tasks {
     closeSelf: vi.fn(async () => {}),
     reload: vi.fn(async () => {}),
     preview: false,
+    attemptLimit: undefined,
     ...patch,
   }
 }

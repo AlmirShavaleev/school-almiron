@@ -43,7 +43,7 @@ import { cn } from '@/utils/cn'
  * (`tasks.preview`), а не отдельным пропсом: источник правды один.
  */
 export function TopicTasksStudent({ tasks }: { tasks: ReturnType<typeof useTopicTasks> }) {
-  const { rows, total, solved, loading, error, busyItem, answer, reveal, closeSelf, preview } = tasks
+  const { rows, total, solved, loading, error, busyItem, answer, reveal, closeSelf, preview, attemptLimit } = tasks
 
   const [searchParams, setSearchParams] = useSearchParams()
   const urlTask = searchParams.get('task')
@@ -107,9 +107,9 @@ export function TopicTasksStudent({ tasks }: { tasks: ReturnType<typeof useTopic
       {/* Лента сверху: видно, сколько решено и где ты, без прокрутки. */}
       <div className="sticky top-16 z-10 -mx-1 px-1 py-2 bg-white/90 backdrop-blur rounded-xl">
         <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-          <TaskStrip rows={rows} currentId={currentId} onSelect={select} />
+          <TaskStrip rows={rows} currentId={currentId} onSelect={select} attemptLimit={attemptLimit} />
           <span className="shrink-0 text-sm font-semibold text-gray-900 flex items-center gap-2">
-            Решено {solved} из {total}
+            {attemptLimit ? 'Верно' : 'Решено'} {solved} из {total}
             {allSolved && (
               <span className="text-xs font-medium text-emerald-700 inline-flex items-center gap-1">
                 <CheckCircle2 size={13} /> всё решено
@@ -135,6 +135,7 @@ export function TopicTasksStudent({ tasks }: { tasks: ReturnType<typeof useTopic
           index={currentIndex + 1}
           busy={busyItem === current.item_id}
           preview={preview}
+          attemptLimit={attemptLimit}
           onAnswer={raw => answer(current.item_id, raw)}
           onReveal={() => reveal(current.item_id)}
           onCloseSelf={() => closeSelf(current.item_id)}
@@ -175,9 +176,11 @@ export function TopicTasksStudent({ tasks }: { tasks: ReturnType<typeof useTopic
 
 // ── Лента шагов ──────────────────────────────────────────────────────────────
 
-type StripState = 'solved' | 'attempted' | 'untouched'
+type StripState = 'solved' | 'attempted' | 'untouched' | 'exhausted'
 
-function stripState(row: TopicTaskRow): StripState {
+function stripState(row: TopicTaskRow, attemptLimit?: number): StripState {
+  if (attemptLimit && row.auto_checkable && !row.is_correct
+      && (row.solution_shown_at || row.attempts_count >= attemptLimit)) return 'exhausted'
   if (row.closed_by !== null) return 'solved'
   if (row.attempts_count > 0) return 'attempted'
   return 'untouched'
@@ -187,6 +190,7 @@ const STRIP_STATE_LABEL: Record<StripState, string> = {
   solved: 'решена',
   attempted: 'есть попытки, не решена',
   untouched: 'не начата',
+  exhausted: 'не решена, 0 баллов',
 }
 
 /**
@@ -197,10 +201,11 @@ const STRIP_STATE_LABEL: Record<StripState, string> = {
  * На телефоне лента прокручивается внутри себя (§158: страница по ширине не
  * едет), текущий квадрат подтягивается в видимую область.
  */
-function TaskStrip({ rows, currentId, onSelect }: {
+function TaskStrip({ rows, currentId, onSelect, attemptLimit }: {
   rows: TopicTaskRow[]
   currentId: string | null
   onSelect: (id: string) => void
+  attemptLimit?: number
 }) {
   const ref = useRef<HTMLDivElement>(null)
 
@@ -216,7 +221,7 @@ function TaskStrip({ rows, currentId, onSelect }: {
     <div ref={ref} data-testid="topic-tasks-strip" className="min-w-0 flex-1 overflow-x-auto">
       <ul aria-label="Задачи урока" className="flex w-max gap-1.5 px-1 py-1">
         {rows.map((row, idx) => {
-          const state = stripState(row)
+          const state = stripState(row, attemptLimit)
           const isCurrent = row.item_id === currentId
           const label = row.closed_by === 'self' ? 'разобрана' : STRIP_STATE_LABEL[state]
           return (
@@ -233,6 +238,7 @@ function TaskStrip({ rows, currentId, onSelect }: {
                   'focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-1',
                   state === 'solved' && 'border-emerald-500 bg-emerald-500 text-white hover:bg-emerald-600 hover:border-emerald-600',
                   state === 'attempted' && 'border-amber-400 bg-white text-amber-700 hover:bg-amber-50',
+                  state === 'exhausted' && 'border-red-300 bg-red-50 text-red-700 hover:bg-red-100',
                   state === 'untouched' && 'border-gray-300 bg-white text-gray-500 hover:border-gray-400',
                   isCurrent && 'ring-2 ring-offset-1 ring-gray-900',
                 )}
@@ -249,12 +255,13 @@ function TaskStrip({ rows, currentId, onSelect }: {
 
 // ── Одна задача ──────────────────────────────────────────────────────────────
 
-function TaskCard({ row, index, busy, preview, onAnswer, onReveal, onCloseSelf }: {
+function TaskCard({ row, index, busy, preview, attemptLimit, onAnswer, onReveal, onCloseSelf }: {
   row: TopicTaskRow
   index: number
   busy: boolean
   /** Предпросмотр (§178/§179): только метка на карточке — поведение то же. */
   preview: boolean
+  attemptLimit?: number
   onAnswer: (raw: string) => Promise<boolean | null>
   onReveal: () => Promise<unknown>
   onCloseSelf: () => Promise<void>
@@ -298,7 +305,9 @@ function TaskCard({ row, index, busy, preview, onAnswer, onReveal, onCloseSelf }
   // как вторая часть: ответ после подсмотренного разбора не засчитывается
   // (сервер откажет `SOLUTION_SHOWN`), поле ответа убираем. Решённая ответом
   // и разобранная потом остаётся «Верно».
-  const selfCheck = !row.auto_checkable || (revealed && row.closed_by !== 'auto')
+  const exhausted = !!attemptLimit && !row.is_correct && row.attempts_count >= attemptLimit
+  const noPoints = !!attemptLimit && row.auto_checkable && !row.is_correct && (exhausted || revealed)
+  const selfCheck = !row.auto_checkable || exhausted || (revealed && row.closed_by !== 'auto')
   const showWrong = wrong && !selfCheck
 
   return (
@@ -310,7 +319,9 @@ function TaskCard({ row, index, busy, preview, onAnswer, onReveal, onCloseSelf }
     >
       <div className="flex items-center justify-between gap-2 mb-2">
         <span className="text-xs font-semibold text-gray-500">Задача {index}</span>
-        {solved ? (
+        {noPoints ? (
+          <span className="text-xs font-semibold text-red-700">Не решена · 0 баллов</span>
+        ) : solved ? (
           <span className="text-xs font-medium text-emerald-700 flex items-center gap-1">
             <Check size={13} />
             {row.closed_by === 'self'
@@ -334,6 +345,7 @@ function TaskCard({ row, index, busy, preview, onAnswer, onReveal, onCloseSelf }
           draft={draft}
           wrong={wrong}
           attempts={row.attempts_count}
+          attemptLimit={attemptLimit}
           onDraft={v => { setDraft(v); setWrong(false) }}
           onSubmit={submit}
           onReveal={onReveal}
@@ -342,7 +354,7 @@ function TaskCard({ row, index, busy, preview, onAnswer, onReveal, onCloseSelf }
         <SelfCheckBlock
           solved={solved}
           revealed={revealed}
-          afterAttempt={row.auto_checkable}
+          afterAttempt={!attemptLimit && row.auto_checkable}
           busy={busy}
           onReveal={onReveal}
           onCloseSelf={onCloseSelf}
@@ -355,7 +367,7 @@ function TaskCard({ row, index, busy, preview, onAnswer, onReveal, onCloseSelf }
 // ── Задача с коротким ответом ────────────────────────────────────────────────
 
 function AutoCheckBlock({
-  solved, revealed, busy, draft, wrong, attempts, onDraft, onSubmit, onReveal,
+  solved, revealed, busy, draft, wrong, attempts, attemptLimit, onDraft, onSubmit, onReveal,
 }: {
   solved: boolean
   revealed: boolean
@@ -363,6 +375,7 @@ function AutoCheckBlock({
   draft: string
   wrong: boolean
   attempts: number
+  attemptLimit?: number
   onDraft: (v: string) => void
   onSubmit: () => void
   onReveal: () => Promise<unknown>
@@ -385,6 +398,7 @@ function AutoCheckBlock({
 
   return (
     <div className="mt-3 space-y-2">
+      {attemptLimit && <p className="text-xs text-gray-500">Осталось попыток: {attemptLimit - attempts} из {attemptLimit}</p>}
       {/* Плашка на всю ширину карточки, тон `bad` (§152): неверный ответ —
           состояние карточки, а не подпись под полем. Живёт до следующего ввода. */}
       {wrong && (
@@ -420,7 +434,7 @@ function AutoCheckBlock({
         {/* Разбор — после хотя бы одной попытки, не раньше: до неё он был бы
             ответом. Сервер проверяет то же (`NOT_ATTEMPTED_YET`); в
             предпросмотре попытки считает хук, правило одно. */}
-        {attempts > 0 && (
+        {!attemptLimit && attempts > 0 && (
           <Button variant="secondary" onClick={() => void onReveal()} disabled={busy}>
             <Eye size={14} className="mr-1" />
             Посмотреть решение

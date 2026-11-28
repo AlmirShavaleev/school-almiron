@@ -1,4 +1,6 @@
 // Physics 11A lessons whose first-part homework is answered on the site.
+export const ONLINE_HOMEWORK_ATTEMPT_LIMIT = 3
+
 const onlineHomeworkTopics = new Set([
   '4e85b7d3-f2c5-4771-ad9b-21deca2fdb25',
   '83e3592a-9b61-439a-b992-de21c455cbbb',

@@ -90,16 +90,19 @@ function row(n: number, patch: Partial<TopicTaskRow> = {}): TopicTaskRow {
   }
 }
 
-const rows: TopicTaskRow[] = [
-  row(1, { closed_by: 'auto', attempts_count: 1 }),
+const initialRows: TopicTaskRow[] = [
+  row(1, { closed_by: 'auto', is_correct: true, attempts_count: 1 }),
   row(2),
   // §176: неверный ответ в базе — карточка обязана показать его и на странице.
   row(3, { attempts_count: 1, is_correct: false, answer_raw: '41' }),
 ]
+let rows = initialRows
 
 vi.mock('@/hooks/useTopicTasks', () => ({
   useTopicTasks: () => ({
-    rows, total: rows.length, solved: rows.filter(r => r.closed_by !== null).length,
+    rows, total: rows.length,
+    solved: rows.filter(r => topicId === DYNAMICS_FIRST_PART ? r.is_correct === true : r.closed_by !== null).length,
+    attemptLimit: topicId === DYNAMICS_FIRST_PART ? 3 : undefined,
     loading: false, error: null, busyItem: null,
     answer: vi.fn(async () => true), reveal: vi.fn(async () => null), closeSelf: vi.fn(async () => {}), reload: vi.fn(),
   }),
@@ -137,6 +140,7 @@ describe('Страница темы — задачи к уроку (§175)', () 
     courseId = 'c1'
     topicTitle = 'Кинематика'
     hasHomework = false
+    rows = initialRows
   })
 
   it('показывает задачи на первом открытии без отдельной выдачи', async () => {
@@ -184,12 +188,30 @@ describe('Страница темы — задачи к уроку (§175)', () 
     renderPage('?tab=homework')
 
     const online = await screen.findByRole('region', { name: 'Задания с автопроверкой' })
-    expect(within(online).getByText('Решено 1 из 3')).toBeVisible()
+    expect(within(online).getByText('Верно 1 из 3')).toBeVisible()
     expect(within(online).getByLabelText('Ответ на задачу')).toBeVisible()
     expect(screen.getByTestId('homework-pdf')).toHaveAttribute('data-allow-submission', 'false')
-    expect(screen.getByTestId('topic-group-online-homework-state')).toHaveTextContent('решено 1 из 3')
+    expect(screen.getByTestId('topic-group-online-homework-state')).toHaveTextContent('верно 1 из 3')
     await openTasks()
-    expect(screen.getByText('Решено 1 из 3')).toBeVisible()
+    expect(screen.getByText('Верно 1 из 3')).toBeVisible()
+  })
+
+  it('сохраняет последний шанс после двух ошибок и открывает решение после третьей', async () => {
+    topicId = DYNAMICS_FIRST_PART
+    hasHomework = true
+    rows = [
+      row(1, { attempts_count: 2, is_correct: false, answer_raw: '7' }),
+      row(2, { attempts_count: 3, is_correct: false, answer_raw: '7' }),
+    ]
+    renderPage('?tab=homework&task=item-1')
+    const online = await screen.findByRole('region', { name: 'Задания с автопроверкой' })
+    expect(within(online).getByText('Осталось попыток: 1 из 3')).toBeVisible()
+    expect(within(online).queryByRole('button', { name: 'Посмотреть решение' })).toBeNull()
+    fireEvent.click(within(online).getByRole('button', { name: /^Задача 2,/ }))
+    expect(within(online).getByRole('button', { name: 'Посмотреть решение' })).toBeEnabled()
+    expect(within(online).queryByLabelText('Ответ на задачу')).toBeNull()
+    expect(within(online).getByText('Не решена · 0 баллов')).toBeVisible()
+    expect(within(online).getByText('Верно 0 из 2')).toBeVisible()
   })
 
   it.each([

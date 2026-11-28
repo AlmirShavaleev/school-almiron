@@ -544,7 +544,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
             done ? 'bg-emerald-50 text-emerald-800' : 'bg-gray-100 text-gray-500',
           )}
         >
-          решено {topicTasks.solved} из {topicTasks.total}
+          {topicTasks.attemptLimit ? 'верно' : 'решено'} {topicTasks.solved} из {topicTasks.total}
           {done && ' ✓'}
         </span>
       )
