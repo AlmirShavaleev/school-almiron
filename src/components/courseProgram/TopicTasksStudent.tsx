@@ -266,6 +266,9 @@ function TaskCard({ row, index, busy, preview, attemptLimit, onAnswer, onReveal,
   onReveal: () => Promise<unknown>
   onCloseSelf: () => Promise<void>
 }) {
+  // Формат определяется только публичным условием, не эталоном ответа.
+  const trueFalsePrompt = 'Верно ли утверждение? Введите 1, если верно, или 0, если неверно.'
+  const trueFalse = row.statement_html.startsWith('<!--md-->\n' + trueFalsePrompt)
   const solved   = row.closed_by !== null
   const revealed = row.solution_shown_at !== null
 
@@ -283,7 +286,9 @@ function TaskCard({ row, index, busy, preview, attemptLimit, onAnswer, onReveal,
   // разбор появляется в карточке лишь после явного «Посмотреть решение».
   const task = {
     id: row.task_id,
-    statement_html: row.statement_html,
+    statement_html: trueFalse
+      ? row.statement_html.replace(trueFalsePrompt, 'Верно ли утверждение? Выберите один ответ.')
+      : row.statement_html,
     assets: row.assets,
     answer_html: revealed ? row.answer_html : null,
     solution_html: revealed ? row.solution_html : null,
@@ -343,6 +348,7 @@ function TaskCard({ row, index, busy, preview, attemptLimit, onAnswer, onReveal,
           revealed={revealed}
           busy={busy}
           draft={draft}
+          trueFalse={trueFalse}
           wrong={wrong}
           attempts={row.attempts_count}
           attemptLimit={attemptLimit}
@@ -367,12 +373,13 @@ function TaskCard({ row, index, busy, preview, attemptLimit, onAnswer, onReveal,
 // ── Задача с коротким ответом ────────────────────────────────────────────────
 
 function AutoCheckBlock({
-  solved, revealed, busy, draft, wrong, attempts, attemptLimit, onDraft, onSubmit, onReveal,
+  solved, revealed, busy, draft, trueFalse, wrong, attempts, attemptLimit, onDraft, onSubmit, onReveal,
 }: {
   solved: boolean
   revealed: boolean
   busy: boolean
   draft: string
+  trueFalse: boolean
   wrong: boolean
   attempts: number
   attemptLimit?: number
@@ -413,6 +420,28 @@ function AutoCheckBlock({
       )}
 
       <div className="flex flex-col sm:flex-row gap-2">
+        {trueFalse ? (
+          <div role="group" aria-label="Выберите ответ" className="grid grid-cols-2 gap-2 flex-1 min-w-0">
+            {([{ value: '1', label: '1 — Верно' }, { value: '0', label: '0 — Неверно' }]).map(option => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={draft === option.value}
+                disabled={busy}
+                onClick={() => onDraft(option.value)}
+                className={cn(
+                  'min-h-11 rounded-xl border px-3 py-2 text-sm font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-primary-400 disabled:opacity-50',
+                  draft !== option.value && 'border-gray-200 bg-white hover:bg-gray-50',
+                  draft === option.value && (wrong
+                    ? 'border-red-300 bg-red-50 text-red-900'
+                    : 'border-primary-500 bg-primary-50 text-primary-800'),
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        ) : (
         <input
           value={draft}
           onChange={e => onDraft(e.target.value)}
@@ -427,7 +456,8 @@ function AutoCheckBlock({
               : 'border-gray-200 focus:ring-primary-400'
           }`}
         />
-        <Button variant="primary" onClick={onSubmit} disabled={busy || !draft.trim()}>
+        )}
+        <Button variant="primary" onClick={onSubmit} disabled={busy || (trueFalse ? draft !== '0' && draft !== '1' : !draft.trim())}>
           {busy ? <Loader2 size={15} className="mr-1 animate-spin" /> : null}
           {wrong ? 'Проверить ещё раз' : 'Проверить'}
         </Button>
