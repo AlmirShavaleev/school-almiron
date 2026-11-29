@@ -73,11 +73,12 @@ describe('useCourseProgram под режимом представления', ()
   beforeEach(() => {
     localStorage.clear()
     sessionStorage.clear()
-    useStaffModeStore.setState({ mode: 'admin', profileId: null, choiceMade: true })
+    useStaffModeStore.setState({ mode: 'admin', profileId: null })
     setOwner()
   })
 
   it('в режиме админа видны все курсы школы', async () => {
+    useStaffModeStore.setState({ mode: 'admin', profileId: OWNER_ID })
     const { result } = renderHook(() => useCourseProgram())
     await waitFor(() => expect(result.current.loading).toBe(false))
 
@@ -85,7 +86,7 @@ describe('useCourseProgram под режимом представления', ()
   })
 
   it('в режиме учителя остаются только свои: где владелец или ведёт группу', async () => {
-    useStaffModeStore.setState({ mode: 'teacher', profileId: OWNER_ID, choiceMade: true })
+    useStaffModeStore.setState({ mode: 'teacher', profileId: OWNER_ID })
 
     const { result } = renderHook(() => useCourseProgram())
     await waitFor(() => expect(result.current.loading).toBe(false))

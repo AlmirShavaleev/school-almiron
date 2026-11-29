@@ -50,7 +50,7 @@ describe('Кнопка «Мобильный вид» в переключател
   beforeEach(() => {
     localStorage.clear()
     sessionStorage.clear()
-    useStaffModeStore.setState({ mode: 'admin', mobilePreview: false, profileId: null, choiceMade: true })
+    useStaffModeStore.setState({ mode: 'admin', mobilePreview: false, profileId: null })
   })
 
   it('admin и owner видят кнопку, преподаватель и ученик — нет', () => {
@@ -76,7 +76,7 @@ describe('Кнопка «Мобильный вид» в переключател
 
   it('нажатие включает mobilePreview, режим не меняется, повторное — выключает', () => {
     setProfile('owner')
-    localStorage.setItem(`almiron:staff-mode:${OWNER_ID}`, 'teacher')
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_ID}`, 'teacher')
     renderAt()
     expect(screen.getByTestId('staff-mode-mobile')).toHaveAttribute('aria-pressed', 'false')
 
@@ -86,7 +86,7 @@ describe('Кнопка «Мобильный вид» в переключател
     expect(useStaffModeStore.getState().mode).toBe('teacher')
     expect(screen.getByTestId('staff-mode-mobile')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('staff-mode-teacher')).toHaveAttribute('aria-pressed', 'true')
-    expect(JSON.parse(localStorage.getItem(`almiron:staff-mode:${OWNER_ID}`)!)).toEqual({ mode: 'teacher', mobilePreview: true })
+    expect(JSON.parse(sessionStorage.getItem(`almiron:staff-mode-chosen:${OWNER_ID}`)!)).toEqual({ mode: 'teacher', mobilePreview: true })
 
     fireEvent.click(screen.getByTestId('staff-mode-mobile'))
     expect(useStaffModeStore.getState().mobilePreview).toBe(false)
@@ -105,7 +105,7 @@ describe('Кнопка «Мобильный вид» в переключател
   it('внутри вложенного окна кнопки нет, режимы на месте', () => {
     enterFrame()
     setProfile('owner')
-    localStorage.setItem(`almiron:staff-mode:${OWNER_ID}`, JSON.stringify({ mode: 'teacher', mobilePreview: true }))
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_ID}`, JSON.stringify({ mode: 'teacher', mobilePreview: true }))
     renderAt()
     expect(screen.getByTestId('staff-mode-teacher')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByTestId('staff-mode-mobile')).not.toBeInTheDocument()

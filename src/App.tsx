@@ -66,6 +66,7 @@ import { Analytics } from '@vercel/analytics/react'
 import { SpeedInsights } from '@vercel/speed-insights/react'
 import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
+import { clearStaffModeSession } from '@/store/staffModeStore'
 import { Toaster } from '@/components/ui/Toaster'
 import { CatalogImageLightbox } from '@/components/catalog/CatalogImageLightbox'
 import { getPendingInvitePath } from '@/lib/studentInviteSession'
@@ -341,6 +342,7 @@ export function AppAuth() {
         loaded.profileId = null
         clearReadCache()
         reset()
+        clearStaffModeSession()
         setLoading(false)
       } else {
         setLoading(false)

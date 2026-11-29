@@ -106,7 +106,7 @@ describe('«Тесты»: в списке только самостоятель�
     queries.length = 0
     localStorage.clear()
     sessionStorage.clear()
-    useStaffModeStore.setState({ mode: 'admin', profileId: null, choiceMade: true })
+    useStaffModeStore.setState({ mode: 'admin', profileId: null })
     setOwner()
   })
 

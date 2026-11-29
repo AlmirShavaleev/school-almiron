@@ -96,7 +96,7 @@ describe('Тема глазами ученика во вкладке «Курс�
     queried.length = 0
     written.length = 0
     hwRow.is_published = true
-    useStaffModeStore.setState({ mode: 'admin', profileId: 'teacher-1', choiceMade: true })
+    useStaffModeStore.setState({ mode: 'admin', profileId: 'teacher-1' })
   })
 
   it('ученическая вёрстка без шапки ученика; на её месте — полоса учителя', async () => {

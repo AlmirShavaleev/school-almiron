@@ -160,7 +160,7 @@ describe('Страница темы в предпросмотре глазами
     localStorage.clear()
     topicRow.is_open = true
     useToastStore.setState({ toasts: [] })
-    useStaffModeStore.setState({ mode: 'student', profileId: 'owner-1', choiceMade: true })
+    useStaffModeStore.setState({ mode: 'student', profileId: 'owner-1' })
   })
 
   it('открывается без строки students и показывает ученические разделы', async () => {

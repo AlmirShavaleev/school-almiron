@@ -60,7 +60,7 @@ describe('Sidebar: вход в кураторство', () => {
   beforeEach(() => {
     localStorage.clear()
     resetCuratorshipsCache()
-    useStaffModeStore.setState({ mode: 'admin', profileId: null, choiceMade: true })
+    useStaffModeStore.setState({ mode: 'admin', profileId: null })
     curatorRows = []
     useAuthStore.setState({
       profile: {

@@ -90,7 +90,7 @@ describe('хуки ученика в предпросмотре (§178)', () => 
     written.length = 0
     localStorage.clear()
     useToastStore.setState({ toasts: [] })
-    useStaffModeStore.setState({ mode: 'student', profileId: 'owner-1', choiceMade: true })
+    useStaffModeStore.setState({ mode: 'student', profileId: 'owner-1' })
   })
 
   describe('useTopicTasks', () => {

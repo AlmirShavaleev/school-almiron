@@ -60,11 +60,12 @@ describe('useGroups под режимом представления', () => {
     calls.length = 0
     localStorage.clear()
     sessionStorage.clear()
-    useStaffModeStore.setState({ mode: 'admin', profileId: null, choiceMade: true })
+    useStaffModeStore.setState({ mode: 'admin', profileId: null })
     setOwner()
   })
 
   it('в режиме админа группы не сужаются по преподавателю', async () => {
+    useStaffModeStore.setState({ mode: 'admin', profileId: OWNER_ID })
     const { result } = renderHook(() => useGroups())
     await waitFor(() => expect(result.current.loading).toBe(false))
 
@@ -75,7 +76,7 @@ describe('useGroups под режимом представления', () => {
   })
 
   it('в режиме учителя запрос сужается по своей строке teachers', async () => {
-    useStaffModeStore.setState({ mode: 'teacher', profileId: OWNER_ID, choiceMade: true })
+    useStaffModeStore.setState({ mode: 'teacher', profileId: OWNER_ID })
 
     const { result } = renderHook(() => useGroups())
     await waitFor(() => expect(result.current.loading).toBe(false))

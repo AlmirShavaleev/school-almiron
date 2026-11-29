@@ -92,8 +92,7 @@ describe('DashboardLayout в мобильном виде (§181)', () => {
     leaveFrame()
     localStorage.clear()
     sessionStorage.clear()
-    useStaffModeStore.setState({ mode: 'admin', mobilePreview: false, profileId: null, choiceMade: true })
-    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_ID}`, '1')
+    useStaffModeStore.setState({ mode: 'admin', mobilePreview: false, profileId: null })
   })
 
   afterEach(() => {
@@ -103,7 +102,7 @@ describe('DashboardLayout в мобильном виде (§181)', () => {
 
   it('включён: iframe с текущим адресом и mobile-preview=1, без сайдбара, шапки и страницы', () => {
     setProfile('owner')
-    localStorage.setItem(`almiron:staff-mode:${OWNER_ID}`, JSON.stringify({ mode: 'teacher', mobilePreview: true }))
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_ID}`, JSON.stringify({ mode: 'teacher', mobilePreview: true }))
     renderLayout('/course-program/c1?tab=materials#top')
 
     const iframe = frame()
@@ -126,7 +125,7 @@ describe('DashboardLayout в мобильном виде (§181)', () => {
 
   it('«Выйти» выключает и возвращает обычное дерево на том же адресе', () => {
     setProfile('admin')
-    localStorage.setItem(`almiron:staff-mode:${OWNER_ID}`, JSON.stringify({ mode: 'admin', mobilePreview: true }))
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_ID}`, JSON.stringify({ mode: 'admin', mobilePreview: true }))
     renderLayout('/course-program/c1?tab=materials')
     expect(frame()).not.toBeNull()
 
@@ -137,13 +136,13 @@ describe('DashboardLayout в мобильном виде (§181)', () => {
     expect(frame()).toBeNull()
     expect(screen.getByTestId('where')).toHaveTextContent('program:/course-program/c1?tab=materials')
     expect(screen.getByTestId('staff-mode-switch')).toBeInTheDocument()
-    expect(JSON.parse(localStorage.getItem(`almiron:staff-mode:${OWNER_ID}`)!)).toEqual({ mode: 'admin', mobilePreview: false })
+    expect(JSON.parse(sessionStorage.getItem(`almiron:staff-mode-chosen:${OWNER_ID}`)!)).toEqual({ mode: 'admin', mobilePreview: false })
   })
 
   it('переход внутри «телефона» подтягивает внешний адрес, «Выйти» ведёт туда же', () => {
     vi.useFakeTimers()
     setProfile('owner')
-    localStorage.setItem(`almiron:staff-mode:${OWNER_ID}`, JSON.stringify({ mode: 'admin', mobilePreview: true }))
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_ID}`, JSON.stringify({ mode: 'admin', mobilePreview: true }))
     renderLayout('/course-program/c1')
     const iframe = frame()!
 
@@ -164,8 +163,8 @@ describe('DashboardLayout в мобильном виде (§181)', () => {
   it('внутри вложенного окна iframe не создаётся, что бы ни лежало в сторе и хранилище', () => {
     enterFrame()
     setProfile('owner')
-    localStorage.setItem(`almiron:staff-mode:${OWNER_ID}`, JSON.stringify({ mode: 'student', mobilePreview: true }))
-    useStaffModeStore.setState({ mode: 'student', mobilePreview: true, profileId: OWNER_ID, choiceMade: true })
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_ID}`, JSON.stringify({ mode: 'student', mobilePreview: true }))
+    useStaffModeStore.setState({ mode: 'student', mobilePreview: true, profileId: OWNER_ID })
     renderLayout('/my-course/g1')
 
     expect(frame()).toBeNull()
@@ -179,7 +178,7 @@ describe('DashboardLayout в мобильном виде (§181)', () => {
 
   it('у преподавателя iframe нет даже с «телефоном» в хранилище', () => {
     setProfile('teacher', 'teacher-profile')
-    localStorage.setItem('almiron:staff-mode:teacher-profile', JSON.stringify({ mode: 'admin', mobilePreview: true }))
+    sessionStorage.setItem('almiron:staff-mode-chosen:teacher-profile', JSON.stringify({ mode: 'admin', mobilePreview: true }))
     renderLayout('/groups')
     expect(frame()).toBeNull()
     expect(screen.getByTestId('where')).toHaveTextContent('groups:/groups')
@@ -187,7 +186,7 @@ describe('DashboardLayout в мобильном виде (§181)', () => {
 
   it('старое строковое значение в хранилище читается как режим, без ошибок и без iframe', () => {
     setProfile('owner')
-    localStorage.setItem(`almiron:staff-mode:${OWNER_ID}`, 'teacher')
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_ID}`, 'teacher')
     renderLayout('/groups')
     expect(frame()).toBeNull()
     expect(screen.getByTestId('where')).toHaveTextContent('groups:/groups')

@@ -11,7 +11,6 @@ import { TelegramOnboarding } from '@/components/shared/TelegramOnboarding'
 import { useAuthStore } from '@/store/authStore'
 import { PREVIEW_ROLE_LABEL, ROLE_LABELS, useMobilePreview, useStaffMode } from '@/store/staffModeStore'
 import { StaffModeSwitch } from './StaffModeSwitch'
-import { StaffModeGate } from './StaffModeGate'
 import { StudentPreviewBanner } from './StudentPreviewBanner'
 import { ReadOnlyBanner } from './ReadOnlyBanner'
 import { MobilePreviewFrame } from './MobilePreviewFrame'
@@ -90,7 +89,7 @@ const PAGE_TITLES: Array<[RegExp, string]> = [
 
 export function DashboardLayout() {
   const { profile, loading } = useAuthStore()
-  const { effectiveRole, needsModeChoice, preview } = useStaffMode()
+  const { effectiveRole, preview } = useStaffMode()
   const { enabled: mobilePreview } = useMobilePreview()
   const navigate = useNavigate()
   const location = useLocation()
@@ -126,12 +125,6 @@ export function DashboardLayout() {
   }
 
   if (!profile) return null
-
-  // Экран выбора режима стоит ПЕРЕД кабинетом и покрывает все защищённые
-  // маршруты сразу — он здесь, а не отдельным роутом, чтобы не заводить
-  // редиректы туда-обратно и не гадать, куда возвращать после выбора.
-  // Видят только admin/owner и только пока выбор в этом входе не сделан.
-  if (needsModeChoice) return <StaffModeGate />
 
   // «Мобильный вид» (§181): ВМЕСТО дерева кабинета — рамка-«телефон» с тем же
   // приложением во вложенном окне. Внутри самого вложенного окна `enabled`

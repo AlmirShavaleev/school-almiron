@@ -91,7 +91,7 @@ describe('useMyTeachingScope и кураторство-назначение', ()
     localStorage.clear()
     sessionStorage.clear()
     resetCuratorshipsCache()
-    useStaffModeStore.setState({ mode: 'admin', profileId: null, choiceMade: true })
+    useStaffModeStore.setState({ mode: 'admin', profileId: null })
     curatorRows = []
   })
 

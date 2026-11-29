@@ -92,7 +92,7 @@ beforeEach(() => {
   rpcCalls.length = 0
   mockExamRows.length = 0
   localStorage.clear()
-  useStaffModeStore.setState({ mode: 'admin', profileId: 'u1', choiceMade: true })
+  useStaffModeStore.setState({ mode: 'admin', profileId: 'u1' })
 })
 
 describe('TopicPage — идущий пробник группы (§224.2)', () => {
@@ -126,7 +126,7 @@ describe('TopicPage — идущий пробник группы (§224.2)', () 
 
   it('предпросмотр «Ученик» у владельца: пробник по расписанию из mock_exams, my_mock_exams не зовётся', async () => {
     role = 'owner'
-    useStaffModeStore.setState({ mode: 'student', profileId: 'u1', choiceMade: true })
+    useStaffModeStore.setState({ mode: 'student', profileId: 'u1' })
     mockExamRows.push({ id: EXAM, title: '№1', group_id: GROUP, starts_at: new Date(Date.now() - 233 * MIN).toISOString(), duration_minutes: 240, photo_grace_minutes: 15 })
     mount()
     const banner = await screen.findByTestId('mock-alert')

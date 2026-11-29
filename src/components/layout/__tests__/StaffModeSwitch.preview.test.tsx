@@ -45,7 +45,7 @@ describe('Переключатель с режимом «Ученик» (§178)'
   beforeEach(() => {
     localStorage.clear()
     sessionStorage.clear()
-    useStaffModeStore.setState({ mode: 'admin', profileId: null, choiceMade: true })
+    useStaffModeStore.setState({ mode: 'admin', profileId: null })
   })
 
   it('admin видит три режима: Администратор, Учитель, Ученик', () => {
@@ -86,7 +86,7 @@ describe('Переключатель с режимом «Ученик» (§178)'
     expect(screen.getByTestId('student-preview-banner')).toHaveTextContent('ответы и отметки не сохраняются')
     expect(screen.getByTestId('where')).toHaveTextContent('/dashboard')
     // Тем же ключом, что и прежние два режима (с §181 — JSON с режимом).
-    expect(JSON.parse(localStorage.getItem(`almiron:staff-mode:${OWNER_ID}`)!).mode).toBe('student')
+    expect(JSON.parse(sessionStorage.getItem(`almiron:staff-mode-chosen:${OWNER_ID}`)!).mode).toBe('student')
   })
 
   it('посреди работы (не на дашборде) переключение не выбрасывает со страницы', () => {
@@ -99,7 +99,7 @@ describe('Переключатель с режимом «Ученик» (§178)'
 
   it('«Вернуться» на полосе возвращает в режим учителя и уводит на /dashboard', () => {
     setProfile('owner')
-    localStorage.setItem(`almiron:staff-mode:${OWNER_ID}`, 'student')
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_ID}`, 'student')
     renderAt('/my-course/g1')
     expect(screen.getByTestId('student-preview-banner')).toBeInTheDocument()
 
@@ -113,7 +113,7 @@ describe('Переключатель с режимом «Ученик» (§178)'
 
   it('у настоящего ученика полосы нет, даже если в хранилище лежит student', () => {
     setProfile('student', 'student-profile')
-    localStorage.setItem('almiron:staff-mode:student-profile', 'student')
+    sessionStorage.setItem('almiron:staff-mode-chosen:student-profile', 'student')
     renderAt('/my-course')
     expect(screen.queryByTestId('student-preview-banner')).not.toBeInTheDocument()
   })

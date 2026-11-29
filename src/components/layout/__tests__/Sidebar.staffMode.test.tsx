@@ -56,17 +56,19 @@ function renderSidebar() {
 describe('Sidebar в режимах представления', () => {
   beforeEach(() => {
     localStorage.clear()
+    sessionStorage.clear()
     useStaffModeStore.setState({ mode: 'admin', profileId: null })
     setProfile('admin')
   })
 
   it('в режиме админа показывает «Панель админа»', async () => {
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_PROFILE_ID}`, 'admin')
     renderSidebar()
     expect(await screen.findByText('Панель админа')).toBeInTheDocument()
   })
 
   it('в режиме учителя админские пункты уходят, учительские приходят', async () => {
-    localStorage.setItem(`almiron:staff-mode:${OWNER_PROFILE_ID}`, 'teacher')
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_PROFILE_ID}`, 'teacher')
     renderSidebar()
 
     expect(await screen.findByText('Кабинет учителя')).toBeInTheDocument()
@@ -74,14 +76,14 @@ describe('Sidebar в режимах представления', () => {
   })
 
   it('режим влияет на подпись роли в меню', async () => {
-    localStorage.setItem(`almiron:staff-mode:${OWNER_PROFILE_ID}`, 'teacher')
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_PROFILE_ID}`, 'teacher')
     renderSidebar()
     expect(await screen.findByText('Преподаватель')).toBeInTheDocument()
   })
 
   // §178: предпросмотр глазами ученика — меню ученическое, подпись честная.
   it('в режиме ученика меню ученическое, подпись — «Ученик · предпросмотр»', async () => {
-    localStorage.setItem(`almiron:staff-mode:${OWNER_PROFILE_ID}`, 'student')
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_PROFILE_ID}`, 'student')
     renderSidebar()
 
     expect(await screen.findByText('Мои курсы')).toBeInTheDocument()
@@ -93,7 +95,7 @@ describe('Sidebar в режимах представления', () => {
 
   it('обычного учителя переключатель не касается: меню то же', async () => {
     // Ключ чужого профиля не должен подхватываться — режим на profile_id.
-    localStorage.setItem(`almiron:staff-mode:${OWNER_PROFILE_ID}`, 'teacher')
+    sessionStorage.setItem(`almiron:staff-mode-chosen:${OWNER_PROFILE_ID}`, 'teacher')
     setProfile('teacher', 'real-teacher-profile')
     renderSidebar()
 

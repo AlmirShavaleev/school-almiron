@@ -44,7 +44,7 @@ function renderRoutes(initial: string) {
     <MemoryRouter initialEntries={[initial]}>
       <Routes>
         <Route path="/dashboard" element={<DashboardPage />} />
-        <Route path="/admin" element={<div>Панель админа</div>} />
+        <Route path="/teacher" element={<div>Кабинет учителя</div>} />
         <Route path="/student" element={<RoleGuard allow={['student']} preview="stub"><div>Мой кабинет</div></RoleGuard>} />
         <Route path="/my-course" element={<RoleGuard allow={['student']} preview="allow"><div>Список курсов</div></RoleGuard>} />
         <Route path="/my-homework" element={<RoleGuard allow={['student']} preview="stub"><div>Мои ДЗ</div></RoleGuard>} />
@@ -60,12 +60,13 @@ describe('RoleGuard и предпросмотр глазами ученика (�
   beforeEach(() => {
     resetCuratorshipsCache()
     localStorage.clear()
-    useStaffModeStore.setState({ mode: 'admin', profileId: null, choiceMade: true })
+    sessionStorage.clear()
+    useStaffModeStore.setState({ mode: 'admin', profileId: null })
   })
 
   it('owner в предпросмотре проходит на ученический маршрут с preview="allow"', async () => {
     setProfile('owner', 'owner-1')
-    localStorage.setItem('almiron:staff-mode:owner-1', 'student')
+    sessionStorage.setItem('almiron:staff-mode-chosen:owner-1', 'student')
     renderRoutes('/my-course')
     expect(await screen.findByText('Список курсов')).toBeInTheDocument()
   })
@@ -73,19 +74,19 @@ describe('RoleGuard и предпросмотр глазами ученика (�
   it('owner вне предпросмотра на тот же маршрут не проходит — уходит на дашборд', async () => {
     setProfile('owner', 'owner-1')
     renderRoutes('/my-course')
-    expect(await screen.findByText('Панель админа')).toBeInTheDocument()
+    expect(await screen.findByText('Кабинет учителя')).toBeInTheDocument()
   })
 
   it('/dashboard в предпросмотре ведёт на список курсов ученика', async () => {
     setProfile('admin', 'admin-1')
-    localStorage.setItem('almiron:staff-mode:admin-1', 'student')
+    sessionStorage.setItem('almiron:staff-mode-chosen:admin-1', 'student')
     renderRoutes('/dashboard')
     expect(await screen.findByText('Список курсов')).toBeInTheDocument()
   })
 
   it('страницы с личными данными ученика в предпросмотре — заглушка со ссылкой на учеников', async () => {
     setProfile('owner', 'owner-1')
-    localStorage.setItem('almiron:staff-mode:owner-1', 'student')
+    sessionStorage.setItem('almiron:staff-mode-chosen:owner-1', 'student')
     renderRoutes('/my-homework')
     const stub = await screen.findByTestId('student-preview-unavailable')
     expect(stub).toHaveTextContent('В предпросмотре недоступно')
@@ -95,19 +96,19 @@ describe('RoleGuard и предпросмотр глазами ученика (�
 
   it('«Мой кабинет» ученика в предпросмотре — тоже заглушка, а не редирект', async () => {
     setProfile('owner', 'owner-1')
-    localStorage.setItem('almiron:staff-mode:owner-1', 'student')
+    sessionStorage.setItem('almiron:staff-mode-chosen:owner-1', 'student')
     renderRoutes('/student')
     expect(await screen.findByTestId('student-preview-unavailable')).toBeInTheDocument()
   })
 
   it('общий маршрут под PreviewStubGate в предпросмотре — заглушка, вне него — страница', async () => {
     setProfile('owner', 'owner-1')
-    localStorage.setItem('almiron:staff-mode:owner-1', 'student')
+    sessionStorage.setItem('almiron:staff-mode-chosen:owner-1', 'student')
     const { unmount } = renderRoutes('/notifications')
     expect(await screen.findByTestId('student-preview-unavailable')).toBeInTheDocument()
     unmount()
 
-    localStorage.setItem('almiron:staff-mode:owner-1', 'teacher')
+    sessionStorage.setItem('almiron:staff-mode-chosen:owner-1', 'teacher')
     useStaffModeStore.setState({ mode: 'admin', profileId: null })
     renderRoutes('/notifications')
     expect(await screen.findByText('Уведомления владельца')).toBeInTheDocument()
@@ -115,7 +116,7 @@ describe('RoleGuard и предпросмотр глазами ученика (�
 
   it('без флага preview режим на охрану не влияет: admin в предпросмотре не проходит', async () => {
     setProfile('admin', 'admin-1')
-    localStorage.setItem('almiron:staff-mode:admin-1', 'student')
+    sessionStorage.setItem('almiron:staff-mode-chosen:admin-1', 'student')
     renderRoutes('/student/variants')
     // /dashboard в предпросмотре → /my-course → «Список курсов»; на «Варианты
     // без флага» не пустило.
@@ -125,14 +126,14 @@ describe('RoleGuard и предпросмотр глазами ученика (�
 
   it('настоящий ученик видит свои страницы, а не заглушку, даже со student в хранилище', async () => {
     setProfile('student', 'student-1')
-    localStorage.setItem('almiron:staff-mode:student-1', 'student')
+    sessionStorage.setItem('almiron:staff-mode-chosen:student-1', 'student')
     renderRoutes('/my-homework')
     expect(await screen.findByText('Мои ДЗ')).toBeInTheDocument()
   })
 
   it('преподаватель на ученический маршрут не проходит и заглушки не видит', async () => {
     setProfile('teacher', 'teacher-1')
-    localStorage.setItem('almiron:staff-mode:teacher-1', 'student')
+    sessionStorage.setItem('almiron:staff-mode-chosen:teacher-1', 'student')
     renderRoutes('/my-homework')
     // Его /dashboard ведёт в кабинет учителя, которого в этом наборе роутов
     // нет — важно лишь, что ни страницы, ни заглушки не показано.

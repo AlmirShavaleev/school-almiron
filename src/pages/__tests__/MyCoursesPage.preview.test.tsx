@@ -58,7 +58,7 @@ describe('MyCoursesPage в предпросмотре (§178)', () => {
   beforeEach(() => {
     queried.length = 0
     localStorage.clear()
-    useStaffModeStore.setState({ mode: 'student', profileId: 'owner-1', choiceMade: true })
+    useStaffModeStore.setState({ mode: 'student', profileId: 'owner-1' })
   })
 
   it('показывает курсы персонала без каркасов, карточкой ученика', async () => {

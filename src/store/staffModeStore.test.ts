@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach } from 'vitest'
 import {
   canSwitchStaffMode,
+  clearStaffModeSession,
   effectiveRoleOf,
   isInsideMobilePreview,
   isPreviewMode,
@@ -10,13 +11,14 @@ import {
 
 /** Что лежит под ключом профиля: с §181 это JSON `{ mode, mobilePreview }`. */
 function stored(profileId: string): { mode?: string; mobilePreview?: boolean } | null {
-  const raw = localStorage.getItem('almiron:staff-mode:' + profileId)
+  const raw = sessionStorage.getItem('almiron:staff-mode-chosen:' + profileId)
   return raw === null ? null : JSON.parse(raw)
 }
 
 describe('staffModeStore', () => {
   beforeEach(() => {
     localStorage.clear()
+    sessionStorage.clear()
     useStaffModeStore.setState({ mode: 'admin', mobilePreview: false, profileId: null })
   })
 
@@ -44,22 +46,33 @@ describe('staffModeStore', () => {
 
   it('режим переживает перезагрузку и хранится на profile_id', () => {
     useStaffModeStore.getState().hydrate('p1')
-    useStaffModeStore.getState().setMode('teacher')
-    expect(stored('p1')?.mode).toBe('teacher')
+    expect(useStaffModeStore.getState().mode).toBe('teacher')
+    useStaffModeStore.getState().setMode('admin')
+    expect(stored('p1')?.mode).toBe('admin')
 
     // «перезагрузка»: новый чистый стор поднимает сохранённое
     useStaffModeStore.setState({ mode: 'admin', profileId: null })
     useStaffModeStore.getState().hydrate('p1')
-    expect(useStaffModeStore.getState().mode).toBe('teacher')
-
-    // другой профиль на той же машине начинает с админа
-    useStaffModeStore.getState().hydrate('p2')
     expect(useStaffModeStore.getState().mode).toBe('admin')
+
+    useStaffModeStore.getState().hydrate('p2')
+    expect(useStaffModeStore.getState().mode).toBe('teacher')
+  })
+
+  it('после выхода следующий вход открывается в режиме учителя', () => {
+    useStaffModeStore.getState().hydrate('p1')
+    useStaffModeStore.getState().setMode('admin')
+    useStaffModeStore.getState().setMobilePreview(true)
+    clearStaffModeSession()
+
+    expect(stored('p1')).toBeNull()
+    useStaffModeStore.getState().hydrate('p1')
+    expect(useStaffModeStore.getState()).toMatchObject({ mode: 'teacher', mobilePreview: false })
   })
 
   it('до входа режим не пишется в хранилище', () => {
     useStaffModeStore.getState().setMode('teacher')
-    expect(localStorage.length).toBe(0)
+    expect(sessionStorage.length).toBe(0)
   })
 
   // §178: третий режим — предпросмотр глазами ученика.
@@ -94,18 +107,19 @@ describe('staffModeStore', () => {
     expect(useStaffModeStore.getState().mode).toBe('student')
   })
 
-  it('мусор в хранилище читается как admin', () => {
-    localStorage.setItem('almiron:staff-mode:p1', 'root')
+  it('не подхватывает старый режим после нового входа', () => {
+    localStorage.setItem('almiron:staff-mode:p1', 'admin')
     useStaffModeStore.getState().hydrate('p1')
-    expect(useStaffModeStore.getState().mode).toBe('admin')
+    expect(useStaffModeStore.getState().mode).toBe('teacher')
   })
 
   // §181: «Мобильный вид» — переключатель поверх режимов, тот же ключ.
   describe('мобильный вид (§181)', () => {
-    it('старое строковое значение читается как режим без «телефона»', () => {
-      localStorage.setItem('almiron:staff-mode:p1', 'teacher')
+    it('сохраняет режим сеанса, открытого до обновления', () => {
+      sessionStorage.setItem('almiron:staff-mode-chosen:p1', '1')
+      localStorage.setItem('almiron:staff-mode:p1', 'admin')
       useStaffModeStore.getState().hydrate('p1')
-      expect(useStaffModeStore.getState().mode).toBe('teacher')
+      expect(useStaffModeStore.getState().mode).toBe('admin')
       expect(useStaffModeStore.getState().mobilePreview).toBe(false)
     })
 
@@ -129,22 +143,22 @@ describe('staffModeStore', () => {
       expect(stored('p1')).toEqual({ mode: 'teacher', mobilePreview: false })
     })
 
-    it('битый JSON и чужие значения читаются как admin без «телефона»', () => {
-      localStorage.setItem('almiron:staff-mode:p1', '{"mode":"root","mobilePreview":"yes"')
+    it('битый JSON и чужие значения читаются как teacher без «телефона»', () => {
+      sessionStorage.setItem('almiron:staff-mode-chosen:p1', '{"mode":"root","mobilePreview":"yes"')
       useStaffModeStore.getState().hydrate('p1')
-      expect(useStaffModeStore.getState().mode).toBe('admin')
+      expect(useStaffModeStore.getState().mode).toBe('teacher')
       expect(useStaffModeStore.getState().mobilePreview).toBe(false)
 
       useStaffModeStore.setState({ mode: 'admin', mobilePreview: false, profileId: null })
-      localStorage.setItem('almiron:staff-mode:p1', '{"mode":"root","mobilePreview":"yes"}')
+      sessionStorage.setItem('almiron:staff-mode-chosen:p1', '{"mode":"root","mobilePreview":"yes"}')
       useStaffModeStore.getState().hydrate('p1')
-      expect(useStaffModeStore.getState().mode).toBe('admin')
+      expect(useStaffModeStore.getState().mode).toBe('teacher')
       expect(useStaffModeStore.getState().mobilePreview).toBe(false)
     })
 
     it('до входа «телефон» не пишется в хранилище', () => {
       useStaffModeStore.getState().setMobilePreview(true)
-      expect(localStorage.length).toBe(0)
+      expect(sessionStorage.length).toBe(0)
     })
 
     it('isInsideMobilePreview: только вложенное окно с признаком от родителя', () => {

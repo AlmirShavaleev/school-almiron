@@ -137,29 +137,30 @@ export function isInsideMobilePreview(win: WindowLike | undefined = typeof windo
   }
 }
 
-/** Ключ на profile_id: на одной машине могут входить разные люди. */
-const STORAGE_PREFIX = 'almiron:staff-mode:'
+const SESSION_MODE_PREFIX = 'almiron:staff-mode-chosen:'
+const LEGACY_MODE_PREFIX = 'almiron:staff-mode:'
 
 /**
- * Что лежит под ключом. Раньше — просто строка режима (`'teacher'`); с §181
- * — JSON с режимом и «телефоном». Старую строку читаем как режим без
- * «телефона»: уже сохранённые режимы ломать нельзя, а харнесс и сейчас
- * пишет строку.
+ * Выбранный режим и мобильный вид для текущего входа.
  */
 interface StoredStaffState {
   mode:          StaffMode
   mobilePreview: boolean
 }
 
-const DEFAULT_STORED: StoredStaffState = { mode: 'admin', mobilePreview: false }
+const DEFAULT_STORED: StoredStaffState = { mode: 'teacher', mobilePreview: false }
 
 function asMode(raw: unknown): StaffMode {
-  return raw === 'teacher' || raw === 'student' ? raw : 'admin'
+  return raw === 'admin' || raw === 'student' ? raw : DEFAULT_STORED.mode
 }
 
 function readStored(profileId: string): StoredStaffState {
   try {
-    const raw = localStorage.getItem(STORAGE_PREFIX + profileId)
+    const sessionValue = sessionStorage.getItem(SESSION_MODE_PREFIX + profileId)
+    // Старая отметка «режим выбран» позволяет продолжить уже открытый сеанс.
+    const raw = sessionValue === '1'
+      ? localStorage.getItem(LEGACY_MODE_PREFIX + profileId)
+      : sessionValue
     if (!raw) return DEFAULT_STORED
     if (raw.startsWith('{')) {
       const parsed: unknown = JSON.parse(raw)
@@ -168,7 +169,7 @@ function readStored(profileId: string): StoredStaffState {
     }
     return { mode: asMode(raw), mobilePreview: false }
   } catch {
-    // localStorage недоступен (приватный режим, запрет хранилища) или под
+    // Хранилище недоступно (приватный режим, запрет хранилища) или под
     // ключом мусор — режим просто не переживёт перезагрузку, ломаться тут
     // нечему.
     return DEFAULT_STORED
@@ -177,50 +178,21 @@ function readStored(profileId: string): StoredStaffState {
 
 function writeStored(profileId: string, state: StoredStaffState): void {
   try {
-    localStorage.setItem(STORAGE_PREFIX + profileId, JSON.stringify(state))
+    sessionStorage.setItem(SESSION_MODE_PREFIX + profileId, JSON.stringify(state))
   } catch {
     /* см. readStored */
   }
 }
 
-/**
- * Отметка «в этом входе режим уже выбран» — экран выбора спрашивает при каждом
- * входе, но не при каждой перезагрузке страницы.
- *
- * Почему sessionStorage, а не localStorage и не память:
- * - localStorage пережил бы выход и вход, и экран не показался бы никогда;
- * - память в сторе сбрасывается на F5, и экран лез бы при каждом обновлении.
- * sessionStorage живёт ровно столько, сколько вкладка, и чистится при выходе
- * (`clearStaffModeChoice` зовёт signOut). Отдельный ключ от самого режима:
- * режим — долгая настройка, отметка — про текущий вход.
- */
-const CHOICE_PREFIX = 'almiron:staff-mode-chosen:'
-
-function readChoiceMade(profileId: string): boolean {
+/** После выхода следующий вход начинается в режиме учителя. */
+export function clearStaffModeSession(): void {
+  const { profileId, hydrate } = useStaffModeStore.getState()
   try {
-    return sessionStorage.getItem(CHOICE_PREFIX + profileId) === '1'
+    if (profileId) sessionStorage.removeItem(SESSION_MODE_PREFIX + profileId)
   } catch {
-    // Хранилище недоступно — считаем, что не выбирали. Экран покажется лишний
-    // раз, это безопаснее молчаливого пропуска.
-    return false
+    /* см. readStored */
   }
-}
-
-function writeChoiceMade(profileId: string): void {
-  try {
-    sessionStorage.setItem(CHOICE_PREFIX + profileId, '1')
-  } catch {
-    /* см. readChoiceMade */
-  }
-}
-
-/** Зовётся при выходе: следующий вход снова спросит режим. */
-export function clearStaffModeChoice(profileId: string | null | undefined): void {
-  try {
-    if (profileId) sessionStorage.removeItem(CHOICE_PREFIX + profileId)
-  } catch {
-    /* см. readChoiceMade */
-  }
+  hydrate(null)
 }
 
 interface StaffModeState {
@@ -229,21 +201,15 @@ interface StaffModeState {
       вложенного окна его читают через `useMobilePreview()`, который отдаёт false. */
   mobilePreview: boolean
   profileId:  string | null
-  /** Выбран ли режим в текущем входе. Для не-admin/owner смысла не имеет. */
-  choiceMade: boolean
   setMode:    (mode: StaffMode) => void
   setMobilePreview: (enabled: boolean) => void
-  /** Выбор на входном экране: ставит режим И закрывает экран до конца входа. */
-  chooseMode: (mode: StaffMode) => void
   /** Подхватить сохранённый режим при появлении/смене профиля. */
   hydrate:    (profileId: string | null) => void
 }
 
 export const useStaffModeStore = create<StaffModeState>()((set, get) => ({
-  mode:          'admin',
-  mobilePreview: false,
+  ...DEFAULT_STORED,
   profileId:     null,
-  choiceMade:    false,
   setMode: (mode) => {
     const { profileId, mobilePreview } = get()
     if (profileId) writeStored(profileId, { mode, mobilePreview })
@@ -254,23 +220,10 @@ export const useStaffModeStore = create<StaffModeState>()((set, get) => ({
     if (profileId) writeStored(profileId, { mode, mobilePreview })
     set({ mobilePreview })
   },
-  chooseMode: (mode) => {
-    const { profileId, mobilePreview } = get()
-    if (profileId) {
-      writeStored(profileId, { mode, mobilePreview })
-      writeChoiceMade(profileId)
-    }
-    set({ mode, choiceMade: true })
-  },
   hydrate: (profileId) => {
     if (get().profileId === profileId) return
     const stored = profileId ? readStored(profileId) : DEFAULT_STORED
-    set({
-      profileId,
-      mode:          stored.mode,
-      mobilePreview: stored.mobilePreview,
-      choiceMade:    profileId ? readChoiceMade(profileId) : false,
-    })
+    set({ profileId, ...stored })
   },
 }))
 
@@ -281,7 +234,7 @@ export const useStaffModeStore = create<StaffModeState>()((set, get) => ({
  *
  * Эффекты идут после коммита, а `RoleGuard` решает «пустить или увести» в
  * самом рендере. Если на первом рендере после появления профиля отдать
- * `mode` из стора (там ещё `admin` от предыдущего профиля или старта), сторож
+ * `mode` из стора (там ещё режим предыдущего профиля или значение по умолчанию), сторож
  * ученического маршрута в предпросмотре отправит на `/dashboard`, и глубокая
  * ссылка на тему потеряется. Поэтому, пока стор не поднял режим этого
  * профиля, читаем сохранённый синхронно — тем же `readStored`, что и
@@ -434,9 +387,7 @@ export function useNeedsOwnDataFilter(): boolean {
 export function useStaffMode() {
   const profile    = useAuthStore(s => s.profile)
   const mode       = useModeForProfile(profile?.id)
-  const choiceMade = useStaffModeStore(s => s.choiceMade)
   const setMode    = useStaffModeStore(s => s.setMode)
-  const chooseMode = useStaffModeStore(s => s.chooseMode)
 
   const role      = profile?.role ?? null
   const canSwitch = canSwitchStaffMode(role)
@@ -445,7 +396,6 @@ export function useStaffMode() {
     /** Сырое состояние переключателя. Для не-admin/owner смысла не имеет. */
     mode,
     setMode,
-    chooseMode,
     canSwitch,
     /** Предпросмотр глазами ученика (§178). То же, что `usePreviewMode()`. */
     preview: isPreviewMode(role, mode),
@@ -455,11 +405,6 @@ export function useStaffMode() {
      * («как это выглядит у моих учеников»), а не из панели школы.
      */
     exitPreview: () => setMode('teacher'),
-    /**
-     * Показать ли экран выбора режима. Только тем, у кого две сущности, и
-     * только пока выбор в этом входе не сделан.
-     */
-    needsModeChoice: canSwitch && !choiceMade,
     /** Роль, которой рисуется интерфейс. Никогда не используется для прав. */
     effectiveRole: effectiveRoleOf(role, mode),
   }
