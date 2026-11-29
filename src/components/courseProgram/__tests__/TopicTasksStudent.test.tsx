@@ -387,3 +387,26 @@ describe('TopicTasksStudent — предпросмотр глазами учен
     await waitFor(() => expect(tasks.closeSelf).toHaveBeenCalledWith('item-2'))
   })
 })
+
+describe('TopicTasksStudent — выбор верно/неверно', () => {
+  const statement = '<!--md-->\nВерно ли утверждение? Введите 1, если верно, или 0, если неверно.\n\nУтверждение.'
+  it.each(['1', '0'])('выбор %s отправляет исходное значение только после проверки', async value => {
+    const tasks = makeTasks([row(1, { statement_html: statement })])
+    renderWith(tasks)
+    expect(screen.queryByLabelText('Ответ на задачу')).not.toBeInTheDocument()
+    const check = screen.getByRole('button', { name: 'Проверить' })
+    expect(check).toBeDisabled()
+    const option = screen.getByRole('button', { name: value === '1' ? '1 — Верно' : '0 — Неверно' })
+    fireEvent.click(option)
+    expect(option).toHaveAttribute('aria-pressed', 'true')
+    expect(tasks.answer).not.toHaveBeenCalled()
+    expect(check).toBeEnabled()
+    fireEvent.click(check)
+    await waitFor(() => expect(tasks.answer).toHaveBeenCalledWith('item-1', value))
+  })
+  it('числовая задача сохраняет обычное поле', () => {
+    renderWith(makeTasks([row(1)]))
+    expect(screen.getByLabelText('Ответ на задачу')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '1 — Верно' })).not.toBeInTheDocument()
+  })
+})
