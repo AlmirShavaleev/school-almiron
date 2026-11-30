@@ -44,6 +44,7 @@ import { hasAutocheckHomework, normalizeLessonFormat, type LessonFormat } from '
 import type { TopicHomeworkRow } from '@/lib/topicHomework'
 import { TopicRatingBlock } from '@/components/courseProgram/TopicRatingBlock'
 import { TopicFeedbackCard } from '@/components/courseProgram/TopicFeedbackCard'
+import { topicFeedbackEnabled } from '@/lib/topicFeedback'
 import { TopicLessonEvents } from '@/components/student/course/LessonEvents'
 import { cn } from '@/utils/cn'
 import { SubscriptionLockBanner } from '@/components/subscription/SubscriptionLockBanner'
@@ -51,6 +52,7 @@ import { useCourseTopicLocks } from '@/hooks/useCourseTopicLocks'
 import { progressNote } from '@/lib/progressUnlock'
 import { readPagePosition, savePagePosition, takeScrollPosition } from '@/lib/pagePosition'
 import { noteNav } from '@/lib/perf/rum'
+import { useScreenReadyTiming } from '@/hooks/useScreenReadyTiming'
 import { ownStudentRow } from '@/lib/ownStudent'
 import { LessonNavigation } from '@/components/student/course/LessonNavigation'
 import { usesOnlineHomework } from '@/lib/onlineHomeworkTopics'
@@ -74,7 +76,6 @@ interface TopicInfo {
   kind:           TopicKind
   /** §266. Пометка урока: «Тренировочный» / «Формат ЕГЭ» / нет. */
   lesson_format:  LessonFormat | null
-  hw_autocheck:   boolean
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -120,7 +121,8 @@ export interface TopicPageProps {
 
 export function TopicPage(props: TopicPageProps = {}) {
   const params = useParams<{ groupId: string; topicId: string }>()
-  return <TopicPageContent key={`${props.groupId ?? params.groupId}:${props.topicId ?? params.topicId}`} {...props} />
+  const profileId = useAuthStore(s => s.profile?.id)
+  return <TopicPageContent key={`${profileId}:${props.groupId ?? params.groupId}:${props.topicId ?? params.topicId}`} {...props} />
 }
 
 function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar }: TopicPageProps) {
@@ -140,6 +142,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
 
   const [topic,   setTopic]   = useState<TopicInfo | null>(null)
   const [loading, setLoading] = useState(true)
+  const [homework, setHomework] = useState<Pick<TopicHomeworkRow, 'id' | 'autocheck' | 'photo_task_numbers'> | null | undefined>()
   const [hasHomework, setHasHomework] = useState(false)
   const [hasTest, setHasTest] = useState(false)
   // `?tab=homework` — «Перейти к ДЗ» из раздела «Домашние задания» (ЛК, 15.10):
@@ -156,7 +159,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // Видео темы живёт в topic_material_items: плитка «Видео» в модалке
   // преподавателя пишет ссылку туда (kind='video'), старая topic_materials
   // здесь больше не читается.
-  const { materials, loading: materialsLoading, reload: reloadMaterials } = useTopicMaterialItems(topicId ?? null)
+  const { materials, loading: materialsLoading, error: materialsError, reload: reloadMaterials } = useTopicMaterialItems(topicId ?? null)
 
   // Существует ли решение и открыто ли оно этому ученику. Сами материалы
   // решения до проверки не приходят вовсе — здесь только флаги, без путей
@@ -180,7 +183,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // 15.10): «пройдено» в курсе считается по сданным ДЗ (student_home_courses).
 
   // Состояние моей работы — словами, для ряда «Домашнее задание».
-  const homeworkState = useMyTopicHomeworkState(topicId ?? null)
+  const homeworkState = useMyTopicHomeworkState(homework)
   const hasPhotoSubmission = homeworkState.hasPhotoSubmission
 
   // §224.2. Пробники группы — для баннера «Идёт пробник» сверху. Скриншот
@@ -194,38 +197,40 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   useEffect(() => {
     if (!topicId || !groupId || !profile) return
     let cancelled = false
+    const profileId = profile.id
+    setHomework(undefined)
+    setHasHomework(false)
+    setHasTest(false)
+
+    const homeworkQuery = supabase.from('topic_homework')
+      .select('id, autocheck, photo_task_numbers', { count: 'exact' }).eq('topic_id', topicId)
+    const homeworkRead = preview ? homeworkQuery.eq('is_published', true) : homeworkQuery
+    void Promise.resolve(homeworkRead).then(({ data, count }) => {
+      if (cancelled) return
+      const rows = data as unknown as typeof homework[]
+      setHomework((Array.isArray(rows) ? rows[0] : rows) ?? null)
+      setHasHomework((count ?? 0) > 0)
+    }, () => { if (!cancelled) setHomework(null) })
+
+    void Promise.resolve(supabase.from('topic_test_assignments')
+      .select('id', { count: 'exact', head: true }).eq('topic_id', topicId))
+      .then(({ count }) => { if (!cancelled) setHasTest((count ?? 0) > 0) }, () => {})
 
     async function load() {
       setLoading(true)
       try {
-        // 1. Student record (страница ученика: без записи students темы нет).
-        // В предпросмотре её и не ищем — тему персоналу отдаёт RLS.
-        if (!preview) {
-          const { data: student } = await ownStudentRow(profile!.id)
-          if (!student || cancelled) return
-        }
-
-        // §250. В предпросмотре черновик ДЗ не считается: ученику он не виден.
-        const homeworkQuery = supabase.from('topic_homework')
-          .select('id, autocheck', { count: 'exact' }).eq('topic_id', topicId!)
-
-        // 2. Topic + group info + homework + test (parallel)
-        const [topicRes, groupRes, hwRes, testRes] = await Promise.all([
-          // `*`, а не перечень: §240 добавил `kind`, и до применения миграции
-          // явный столбец уронил бы всю страницу темы.
+        const [student, topicRes, groupRes] = await Promise.all([
+          preview ? null : ownStudentRow(profileId),
           supabase.from('topics')
-            .select('*, modules(id, title, courses(id, title, subject))')
-            .eq('id', topicId!).single(),
+            .select('id, title, order_index, available_from, is_open, module_id, kind, lesson_format, modules(id, title, courses(id, title, subject))')
+            .eq('id', topicId!).maybeSingle(),
           supabase.from('groups')
-            .select('id, name').eq('id', groupId!).single(),
-          preview ? homeworkQuery.eq('is_published', true) : homeworkQuery,
-          supabase.from('topic_test_assignments').select('id', { count: 'exact', head: true }).eq('topic_id', topicId!),
+            .select('id, name').eq('id', groupId!).maybeSingle(),
         ])
-        if (cancelled) return
+        if (cancelled || (!preview && !student?.data)) return
 
         const td: any = topicRes.data
         const gd: any = groupRes.data
-        const homework = hwRes.data as unknown as Pick<TopicHomeworkRow, 'autocheck'>[] | null
         if (!td) return
 
         setTopic({
@@ -242,16 +247,13 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
           group_name:     gd?.name || '',
           kind:           normalizeTopicKind(td.kind),
           lesson_format:  normalizeLessonFormat(td.lesson_format),
-          hw_autocheck:   Array.isArray(homework) && homework.some(hw => hw.autocheck === true),
         })
-        setHasHomework((hwRes.count ?? 0) > 0)
-        setHasTest((testRes.count ?? 0) > 0)
       } finally {
         if (!cancelled) setLoading(false)
       }
     }
 
-    load()
+    void load().catch(() => { if (!cancelled) setTopic(null) })
     return () => { cancelled = true }
   }, [topicId, groupId, profile, preview])
 
@@ -280,7 +282,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
 
   // В предпросмотре эталоны персонала сбрасываются «как у нового ученика».
   const autocheckHomework = !!topic && topic.id === topicId && !isTimedKind(topic.kind)
-    && hasAutocheckHomework(topic.lesson_format, topic.hw_autocheck)
+    && hasAutocheckHomework(topic.lesson_format, homework?.autocheck === true)
   const planItem = searchParams.get('planItem')
   const repeatItemId = !preview && isWorkPlanItemId(planItem) ? planItem : null
   const repeatTasks = searchParams.get('repeat') === 'tasks' ? repeatItemId : null
@@ -350,13 +352,15 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // Вернулись в урок со страницы видео — прокрутка туда, где нажали ▶.
   const restoredScroll = useRef(false)
   useEffect(() => {
-    if (loading || !topic || restoredScroll.current) return
+    if (loading || materialsLoading || !topic || restoredScroll.current) return
     restoredScroll.current = true
     const y = takeScrollPosition(window.location.pathname)
     if (y == null) return
     requestAnimationFrame(() => window.scrollTo(0, y))
     noteNav('restore')
-  }, [loading, topic])
+  }, [loading, materialsLoading, topic])
+
+  useScreenReadyTiming('lesson', !embedded && !preview && !!topic && !loading && !materialsLoading && !materialsError)
 
   const backToSection = () => {
     if (!groupId) { navigate('/my-course'); return }
@@ -482,7 +486,8 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   const hasPlayer = availableTabs.includes('video') && !!(videoMaterial || videoUrl)
   const defaultTab: TabKey | null = timed && tabs.includes('homework') ? 'homework' : tabs[0] ?? null
   const reviewOpen = chosen === 'review'
-  const active: TabKey | null = reviewOpen ? null
+  const homeworkTabPending = (timed || chosen === 'homework') && homework === undefined
+  const active: TabKey | null = reviewOpen || homeworkTabPending ? null
     : chosen && tabs.includes(chosen as TabKey) ? (chosen as TabKey)
     : defaultTab
 
@@ -589,7 +594,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   const segments = rawSegments
     .filter(sg => !(sg === tasksSeg && lessonSeg))
     .sort((a, b) => SEG_ORDER.indexOf(a.key) - SEG_ORDER.indexOf(b.key))
-  const activeSeg = reviewOpen ? null : segments.find(sg => active && sg.tabs.includes(active)) ?? segments[0] ?? null
+  const activeSeg = reviewOpen || homeworkTabPending ? null : segments.find(sg => active && sg.tabs.includes(active)) ?? segments[0] ?? null
 
   /** Плеер урока — над переключателем (владелец 15.10). */
   function renderPlayer() {
@@ -660,6 +665,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
         // По общему списку, а не перечислением: с §95 рубрик семь, и вкладка
         // «Решение задач» открывалась пустой — её не было в перечне (§100).
         <TopicMaterialItems topicId={topic.id} canManage={false} section={key}
+          preloaded={{ materials, loading: materialsLoading, error: materialsError }}
           // Ролик плеера сверху в рубрике не повторяем: два iframe одного видео (письмо 19.10).
           hideIds={hasPlayer && videoMaterial ? [videoMaterial.id] : undefined} />
       ) : key === 'training' ? (
@@ -834,9 +840,13 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
 
 
       {/* ── Tab content ── */}
-      {tabs.length === 0 && !reviewOpen && !hasPlayer ? (
+      {homeworkTabPending && !reviewOpen ? (
+        <div role="status" className="rounded-2xl border border-dashed border-gray-200 py-10 text-center text-sm text-gray-400">
+          Загрузка задания…
+        </div>
+      ) : tabs.length === 0 && !reviewOpen && !hasPlayer ? (
         <div className="rounded-2xl border border-dashed border-gray-200 py-10 text-center text-sm text-gray-400">
-          Преподаватель ещё не добавил материалы
+          {materialsLoading ? 'Загрузка материалов…' : materialsError ?? 'Преподаватель ещё не добавил материалы'}
         </div>
       ) : activeSeg && !reviewOpen ? (
         // Владелец 15.10: рубрики раздела — подряд, без подвкладок.
@@ -854,7 +864,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
           Владелец 11.11: только в разделе «Отзыв», а не под каждым разделом
           урока — опрос грузится, лишь когда ученик сам открыл «Отзыв».
           У работы по времени опроса нет. */}
-      {reviewOpen && !timed && <TopicFeedbackCard topicId={topic.id} preview={preview} />}
+      {reviewOpen && !timed && topicFeedbackEnabled() && <TopicFeedbackCard topicId={topic.id} preview={preview} />}
       {!embedded && !timed && groupId && topic.course_id && (
         <LessonNavigation groupId={groupId} courseId={topic.course_id} topicId={topic.id}
           locks={progressLocks.data} bypassAvailability={canBypassAvailability} />

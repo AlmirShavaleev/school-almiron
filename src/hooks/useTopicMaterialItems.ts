@@ -37,33 +37,49 @@ const inflight = new Map<string, { at: number; value: Promise<{ data: unknown[] 
 /** Для тестов: забыть общие ответы. */
 export function resetTopicMaterialsShare() { inflight.clear() }
 
-function fetchTopicMaterials(topicId: string, fresh: boolean) {
-  const hit = inflight.get(topicId)
+const MATERIAL_COLUMNS = 'id, kind, title, content, url, storage_path, file_name, size_bytes, position, is_visible, section, source_item_id'
+
+function fetchTopicMaterials(topicId: string, scope: string, fresh: boolean) {
+  const key = `${scope}:${topicId}`
+  const hit = inflight.get(key)
   if (!fresh && hit && Date.now() - hit.at < SHARE_MS) return hit.value
   // §234: только материалы темы. Тренировку читает свой хук
   // (`useTopicTraining`) — здесь она попала бы во вкладки, счётчики
   // рубрик и в «тема пройдена» на клиенте.
   const value = Promise.resolve(onlyEgeTrack(supabase
     .from('topic_material_items')
-    .select('*')
+    .select(MATERIAL_COLUMNS)
     .eq('topic_id', topicId))
     .order('position', { ascending: true })
     .order('created_at', { ascending: true }))
     .then(r => ({ data: (r.data ?? null) as unknown[] | null, error: r.error ? { message: r.error.message } : null }))
-  inflight.set(topicId, { at: Date.now(), value })
+  if (inflight.size >= 32) {
+    const oldest = inflight.keys().next().value
+    if (oldest !== undefined) inflight.delete(oldest)
+  }
+  inflight.set(key, { at: Date.now(), value })
+  void value.then(result => {
+    if (result.error && inflight.get(key)?.value === value) inflight.delete(key)
+  }, () => {
+    if (inflight.get(key)?.value === value) inflight.delete(key)
+  })
   return value
 }
 
 export function useTopicMaterialItems(topicId: string | null) {
   const profile = useAuthStore(s => s.profile)
   const [materials, setMaterials] = useState<TopicMaterial[]>([])
-  const [loading, setLoading] = useState(false)
+  const scope = profile ? `${profile.id}:${profile.role}` : ''
+  const identity = topicId ? `${scope}:${topicId}` : null
+  const [loadedIdentity, setLoadedIdentity] = useState<string | null>(null)
+  const [loading, setLoading] = useState(!!topicId)
   const [error, setError] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
   const reload = useCallback(() => setTick(t => t + 1), [])
 
   useEffect(() => {
     if (!topicId) {
+      setLoadedIdentity(null)
       setMaterials([])
       return
     }
@@ -71,9 +87,10 @@ export function useTopicMaterialItems(topicId: string | null) {
     setLoading(true)
     setError(null)
 
-    fetchTopicMaterials(topicId, tick > 0)
+    fetchTopicMaterials(topicId, scope, tick > 0)
       .then(({ data, error: err }) => {
         if (cancelled) return
+        setLoadedIdentity(identity)
         if (err) setError(err.message)
         setMaterials(
           ((data ?? []) as unknown as TopicMaterialItemRow[])
@@ -81,12 +98,17 @@ export function useTopicMaterialItems(topicId: string | null) {
             .filter((m): m is TopicMaterial => m !== null),
         )
         setLoading(false)
+      }, () => {
+        if (cancelled) return
+        setLoadedIdentity(identity)
+        setError('Не удалось загрузить материалы')
+        setLoading(false)
       })
 
     return () => {
       cancelled = true
     }
-  }, [topicId, tick])
+  }, [topicId, scope, identity, tick])
 
   /** Загружает файл в приватный бакет и возвращает путь. Строку в БД не создаёт. */
   const uploadMaterialFile = useCallback(
@@ -223,9 +245,9 @@ export function useTopicMaterialItems(topicId: string | null) {
   )
 
   return {
-    materials,
-    loading,
-    error,
+    materials: loadedIdentity === identity ? materials : [],
+    loading: !!topicId && (loadedIdentity !== identity || loading),
+    error: loadedIdentity === identity ? error : null,
     reload,
     uploadMaterialFile,
     addMaterial,

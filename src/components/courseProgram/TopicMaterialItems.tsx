@@ -638,6 +638,7 @@ export function TopicMaterialItems({
   section,
   hideAddForm,
   hideIds,
+  preloaded,
 }: {
   topicId: string
   canManage: boolean
@@ -650,11 +651,11 @@ export function TopicMaterialItems({
    * телефоне вдвое раздувал память, и вкладка перезагружалась).
    */
   hideIds?: readonly string[]
+  preloaded?: Pick<ReturnType<typeof useTopicMaterialItems>, 'materials' | 'loading' | 'error'>
 }) {
-  const {
-    materials, loading, error,
-    uploadMaterialFile, addMaterial, deleteMaterial, toggleVisibility, moveMaterial,
-  } = useTopicMaterialItems(topicId)
+  const ownMaterials = useTopicMaterialItems(preloaded ? null : topicId)
+  const { materials, loading, error } = preloaded ?? ownMaterials
+  const { uploadMaterialFile, addMaterial, deleteMaterial, toggleVisibility, moveMaterial } = ownMaterials
   const [actionError, setActionError] = useState<string | null>(null)
   // Предпросмотр глазами ученика (§178): персоналу RLS отдаёт и скрытые
   // материалы — ученик их не видит, поэтому в ученическом списке предпросмотра

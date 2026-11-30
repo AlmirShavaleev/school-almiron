@@ -10,7 +10,7 @@
  *           ЛК_СРОЧНО_урок_перезагрузка_НЕ_исправлено.md) ещё диагностика —
  *           `type <navigate|reload|back_forward|prerender> <путь>` (как открыли
  *           страницу), `reload <причина> <путь>` (перед программной перезагрузкой),
- *           `error <сообщение>` (window.onerror / unhandledrejection). Отдельного
+ *           `error <категория>` (window.onerror / unhandledrejection). Отдельного
  *           kind нет: в базе ограничение route|api|nav, а выкатить нужно сегодня.
  * Профиль и роль добавляет сервер (`perf_ingest`, auth.uid()). Отправка
  * пачкой раз в 30 с и при уходе со страницы; любые ошибки — молча: RUM не
@@ -46,7 +46,8 @@ export function fileExtLabel(url: string): string {
 
 /** Путь вкладки без id: uuid и числа → `:id`, хвостовой «/» убран. */
 export function routeLabel(pathname: string): string {
-  const p = pathname
+  const p = pathname.split(/[?#]/, 1)[0]
+    .replace(/^\/(join|jt)\/[^/]+(?:\/.*)?$/, '/$1/:id')
     .replace(UUID_RE, ':id')
     .split('/')
     .map((seg) => (/^\d+$/.test(seg) ? ':id' : seg))
@@ -133,6 +134,10 @@ export function routeChanged(pathname: string): void {
   markAlive()
 }
 
+export function noteScreenReady(screen: 'home' | 'course' | 'lesson', startedAt: number): void {
+  record('nav', `ready ${screen}`, now() - startedAt)
+}
+
 /** Обёртка над fetch клиента Supabase: меряет, ничего не меняет в запросе. */
 export function timedFetch(base: typeof fetch): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -163,7 +168,7 @@ export function timedFetch(base: typeof fetch): typeof fetch {
 
 // ── диагностика перезагрузок и ошибок (21.10) ────────────────────────────────
 
-const PENDING_KEY = 'rum:pending'
+const PENDING_KEY = 'rum:pending:v2'
 const MAX_ERRORS = 20
 let errorsThisPage = 0
 let activeTransport: RumTransport | null = null
@@ -266,7 +271,8 @@ function checkCrash(): void {
   if (crashChecked) return
   crashChecked = true
   try {
-    const prev = sessionStorage.getItem(ALIVE_KEY)
+    const previousPath = sessionStorage.getItem(ALIVE_KEY)
+    const prev = previousPath ? routeLabel(previousPath) : null
     const hidden = readHidden()
     sessionStorage.removeItem(HIDDEN_KEY)
     // Важным событием: вкладка, которую убили раз, часто убивают и второй —
@@ -330,9 +336,15 @@ function markAlive(): void {
 export function noteError(message: unknown): void {
   if (errorsThisPage >= MAX_ERRORS) return
   errorsThisPage++
-  const text = (message instanceof Error ? `${message.name}: ${message.message}` : String(message ?? 'unknown'))
-    .replace(UUID_RE, ':id').replace(/\s+/g, ' ').trim()
-  record('nav', `error ${text}`.slice(0, 120), 0)
+  // Error text may contain a pupil's answer, URL, credentials or other personal data.
+  // Classify locally and record only one of these fixed labels.
+  const text = message instanceof Error ? message.message : String(message ?? '')
+  const category = /chunk|dynamically imported module/i.test(text) ? 'chunk'
+    : /fetch|network|load failed/i.test(text) ? 'network'
+    : message instanceof TypeError ? 'type'
+    : message instanceof Error && message.name === 'AbortError' ? 'aborted'
+    : 'other'
+  record('nav', `error ${category}`, 0)
 }
 
 // ── отправка ───────────────────────────────────────────────────────────────

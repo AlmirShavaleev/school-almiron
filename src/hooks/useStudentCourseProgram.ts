@@ -252,7 +252,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
             .eq('student_id', student.id)
 
           const { data: gs } = targetGroupId
-            ? await gsQuery.eq('group_id', targetGroupId).single().then(r => ({ data: r.data ? [r.data] : [] }))
+            ? await gsQuery.eq('group_id', targetGroupId).maybeSingle().then(r => ({ data: r.data ? [r.data] : [] }))
             : await gsQuery.limit(20)
 
           const groupWithCourse = (gs || []).find((g: any) => g.groups?.course_id)

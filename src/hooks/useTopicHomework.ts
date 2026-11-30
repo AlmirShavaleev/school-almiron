@@ -1,3 +1,4 @@
+import { record } from '@/lib/perf/rum'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { safeRpc } from '@/lib/safeRpc'
@@ -532,10 +533,17 @@ export function useTopicHomework(topicId: string | null, options: {
 
   const submitAttempt = useCallback(async (attemptId: string, allowMissingPhotos = false) => {
     const args = { p_attempt_id: attemptId }
-    const { error: err } = allowMissingPhotos
-      ? await supabase.rpc('topic_homework_submit_incomplete_photos', args)
-      : await supabase.rpc('topic_homework_submit_attempt', args)
-    if (err) throw err
+    const startedAt = performance.now()
+    let submitted = false
+    try {
+      const { error: err } = allowMissingPhotos
+        ? await supabase.rpc('topic_homework_submit_incomplete_photos', args)
+        : await supabase.rpc('topic_homework_submit_attempt', args)
+      if (err) throw err
+      submitted = true
+    } finally {
+      record('nav', submitted ? 'submit homework ok' : 'submit homework failed', performance.now() - startedAt)
+    }
     if (timedStudent) {
       setAttempts(rows => rows.map(row => (
         row.id === attemptId && row.status === 'draft' ? { ...row, status: 'submitted' } : row

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useMyStudentId } from '@/hooks/useMyTopicHomework'
 import { usePreviewMode } from '@/store/staffModeStore'
-import { attemptsNewestFirst, type TopicHomeworkAttemptRow } from '@/lib/topicHomework'
+import { attemptsNewestFirst, type TopicHomeworkAttemptRow, type TopicHomeworkRow } from '@/lib/topicHomework'
 
 /**
  * Состояние МОЕЙ работы по теме — словами, для группы «Домашнее задание».
@@ -25,7 +25,7 @@ export const TOPIC_HOMEWORK_STATE_LABEL: Record<TopicHomeworkState, string> = {
   accepted: 'Принято',
 }
 
-export function useMyTopicHomeworkState(topicId: string | null) {
+export function useMyTopicHomeworkState(homework: Pick<TopicHomeworkRow, 'id' | 'photo_task_numbers'> | null | undefined) {
   const preview = usePreviewMode()
   const { studentId, loading: resolvingStudent } = useMyStudentId(!preview)
   const [state, setState] = useState<TopicHomeworkState>('none')
@@ -35,22 +35,15 @@ export function useMyTopicHomeworkState(topicId: string | null) {
 
   useEffect(() => {
     setHasPhotoSubmission(false)
-    if (resolvingStudent && !preview) return
-    if (!topicId || (!studentId && !preview)) { setState('none'); setLoading(false); return }
+    if (homework === undefined || (resolvingStudent && !preview)) return
+    if (!homework || (!studentId && !preview)) { setState('none'); setLoading(false); return }
 
     let cancelled = false
     setLoading(true)
 
+    const { id: homeworkId, photo_task_numbers: photoNumbers } = homework
     async function load(sid: string | null) {
-      const { data: homework } = await supabase
-        .from('topic_homework')
-        .select('*')
-        .eq('topic_id', topicId!)
-        .maybeSingle()
-
-      if (cancelled) return
-      if (!homework?.id || (preview && !homework.is_published)) { setState('none'); setLoading(false); return }
-      const requiresPhotos = !!homework.photo_task_numbers?.length
+      const requiresPhotos = !!photoNumbers?.length
 
       // Предпросмотр (§178): попытки не читаем — под RLS персонала пришли бы
       // чужие. ДЗ есть, своей работы нет: «Не сдано», как у нового ученика.
@@ -58,8 +51,8 @@ export function useMyTopicHomeworkState(topicId: string | null) {
 
       const { data: attempts } = await supabase
         .from('topic_homework_attempts')
-        .select('*')
-        .eq('homework_id', homework.id)
+        .select('attempt_number, status, photo_task_numbers')
+        .eq('homework_id', homeworkId)
         .eq('student_id', sid)
 
       if (cancelled) return
@@ -77,7 +70,7 @@ export function useMyTopicHomeworkState(topicId: string | null) {
 
     void load(preview ? null : studentId)
     return () => { cancelled = true }
-  }, [topicId, studentId, resolvingStudent, preview])
+  }, [homework, studentId, resolvingStudent, preview])
 
   return { state, hasPhotoSubmission, markSubmitted, loading: preview ? loading : loading || resolvingStudent }
 }
