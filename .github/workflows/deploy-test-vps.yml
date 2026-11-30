@@ -38,6 +38,8 @@ jobs:
           VITE_ASSETS_BASE_URL: ${{ vars.VITE_ASSETS_BASE_URL }}
           VITE_BUNNY_CDN_HOST: ${{ vars.VITE_BUNNY_CDN_HOST }}
           VITE_LANDING_V3: ${{ vars.VITE_LANDING_V3 }}
+          VITE_STORED_SCORE_FORECAST_ENABLED: ${{ vars.VITE_STORED_SCORE_FORECAST_ENABLED }}
+          VITE_TOPIC_FEEDBACK_ENABLED: ${{ vars.VITE_TOPIC_FEEDBACK_ENABLED }}
 
       - name: Configure SSH and verify VPS host key
         env:

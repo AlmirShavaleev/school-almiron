@@ -64,6 +64,7 @@ export function normalizeStoredForecasts(raw: unknown): StoredForecast[] {
 type Res = { data: unknown; error: { code?: string; message?: string } | null }
 
 async function read(fn: string, args?: Record<string, unknown>): Promise<StoredForecast[] | null> {
+  if ((import.meta.env.VITE_STORED_SCORE_FORECAST_ENABLED ?? String(import.meta.env.TEST)) !== 'true') return null
   try {
     const { data, error } = (await supabase.rpc(fn as never, args as never)) as unknown as Res
     // Нет функции (миграция не применена), нет прав, сбой — «хранимого нет»: экран считает по-старому.
