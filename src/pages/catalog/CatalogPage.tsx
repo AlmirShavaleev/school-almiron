@@ -1,4 +1,5 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
+import { supabase } from '@/lib/supabase'
 import { BookOpen, ChevronLeft, ChevronRight, Search, X, AlertCircle, RefreshCw } from 'lucide-react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -42,6 +43,7 @@ export function CatalogPage() {
 function SectionsView({ subjectSlug, examSlug, view }: { subjectSlug: string; examSlug: string; view: CatalogViewMode }) {
   const { profile } = useAuthStore()
   const isStudent   = profile?.role === 'student'
+  const canSearchTaskNumbers = !!profile && ['teacher', 'curator', 'admin', 'owner'].includes(profile.role)
 
   const subject  = SUBJECT_FROM_SLUG[subjectSlug] ?? 'Математика'
   const examType = EXAM_FROM_SLUG[examSlug]        ?? 'ЕГЭ'
@@ -63,6 +65,7 @@ function SectionsView({ subjectSlug, examSlug, view }: { subjectSlug: string; ex
 
   const [filter, setFilter] = useState('')
   const q = filter.trim().toLowerCase()
+  const taskNumberMode = canSearchTaskNumbers && isTaskNumberQuery(filter)
   const examSections = sections
   const physicsSections = aiSections
   const sectionItems = activeView === 'physics-topics' ? physicsSections : examSections
@@ -170,14 +173,14 @@ function SectionsView({ subjectSlug, examSlug, view }: { subjectSlug: string; ex
       )}
 
       {/* Filter input */}
-      {activeView === 'exam' && (
+      {(activeView === 'exam' || canSearchTaskNumbers) && (
       <div className="relative">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
         <input
           type="text"
           value={filter}
           onChange={e => setFilter(e.target.value)}
-          placeholder="Поиск по номеру или названию раздела…"
+          placeholder={canSearchTaskNumbers ? "Название раздела или номера задач (16661, 167210)…" : "Поиск по номеру или названию раздела…"}
           className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary-300 focus:border-primary-400"
           data-testid="section-filter-input"
         />
@@ -193,8 +196,14 @@ function SectionsView({ subjectSlug, examSlug, view }: { subjectSlug: string; ex
       </div>
       )}
 
+      {canSearchTaskNumbers && (
+        <p className="text-xs text-gray-500">Для поиска задач введите номер или список номеров через запятую, пробел или с новой строки. Короткий номер задачи — с #.</p>
+      )}
+
       {/* Content */}
-      {sectionLoading ? (
+      {taskNumberMode ? (
+        <TaskNumberResults key={JSON.stringify([profile?.id, subject, examType, filter])} query={filter} subject={subject} examType={examType} subjectSlug={subjectSlug} examSlug={examSlug} />
+      ) : sectionLoading ? (
         <SectionsSkeleton />
       ) : sectionError ? (
         <ErrorState message={sectionError} onRetry={() => setRetryKey(k => k + 1)} />
@@ -214,6 +223,85 @@ function SectionsView({ subjectSlug, examSlug, view }: { subjectSlug: string; ex
           ))}
         </div>
       )}
+    </div>
+  )
+}
+
+
+const NUMBER_QUERY = /^(?:[#№]?\s*\d+)(?:[\s,;]+(?:[#№]?\s*\d+))*[\s,;]*$/
+
+// Keep short bare exam numbers (1…27) in the original section filter.
+export function isTaskNumberQuery(value: string): boolean {
+  const q = value.trim()
+  return NUMBER_QUERY.test(q) && (/^[#№]/.test(q) || /\d{3,}/.test(q) || (q.match(/\d+/g)?.length ?? 0) > 1)
+}
+
+export function parseTaskNumbers(value: string): number[] {
+  if (!NUMBER_QUERY.test(value.trim())) return []
+  return [...new Set((value.match(/\d+/g) ?? []).map(Number))]
+    .filter(n => Number.isSafeInteger(n) && n > 0)
+}
+
+type NumberSearchRow = { id: string; external_id: number; statement_html: string | null }
+type NumberSearchState = { status: 'loading' | 'error' | 'done'; rows: NumberSearchRow[] }
+
+function TaskNumberResults({ query, subject, examType, subjectSlug, examSlug }: {
+  query: string; subject: string; examType: string; subjectSlug: string; examSlug: string
+}) {
+  const numbers = useMemo(() => parseTaskNumbers(query), [query])
+  const [state, setState] = useState<NumberSearchState>({ status: 'loading', rows: [] })
+  const [retry, setRetry] = useState(0)
+  const valid = numbers.length > 0 && numbers.length <= 50
+
+  useEffect(() => {
+    if (!valid) return
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      try {
+        // Same authenticated client and published-task restriction as the section search.
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const { data, error } = await (supabase as any).from('catalog_tasks')
+          .select('id, external_id, statement_html')
+          .eq('subject', subject)
+          .eq('exam_type', examType)
+          .eq('is_published', true)
+          .in('external_id', numbers)
+          .order('external_id')
+        if (!cancelled) setState(error ? { status: 'error', rows: [] } : { status: 'done', rows: data ?? [] })
+      } catch {
+        if (!cancelled) setState({ status: 'error', rows: [] })
+      }
+    }, 350)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [numbers, subject, examType, valid, retry])
+
+  if (!valid) return <p role="alert" className="text-sm text-gray-600">Введите от 1 до 50 корректных номеров задач.</p>
+  if (state.status === 'loading') return <p role="status" className="text-sm text-gray-500">Поиск задач…</p>
+  if (state.status === 'error') return <ErrorState message="Не удалось найти задачи по номерам." onRetry={() => {
+    setState({ status: 'loading', rows: [] })
+    setRetry(n => n + 1)
+  }} />
+
+  const found = new Set(state.rows.map(row => Number(row.external_id)))
+  const missing = numbers.filter(n => !found.has(n))
+  const order = new Map(numbers.map((n, i) => [n, i]))
+  const rows = [...state.rows].sort((a, b) => (order.get(Number(a.external_id)) ?? 0) - (order.get(Number(b.external_id)) ?? 0))
+  return (
+    <div className="space-y-3" data-testid="task-number-results">
+      <p role="status" className="text-sm text-gray-600">Найдено номеров: {found.size} из {numbers.length}</p>
+      {missing.length > 0 && <p className="text-sm text-gray-600">Не найдены в выбранном направлении: {missing.join(', ')}</p>}
+      {rows.map(row => (
+        <Link key={row.id}
+          to={`/catalog/task/${row.id}?subject=${subjectSlug}&exam=${examSlug}`}
+          className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 hover:border-primary-400 hover:bg-primary-50 transition-colors"
+        >
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-semibold text-primary-700">Задача #{row.external_id}</div>
+            <p className="text-sm text-gray-700 line-clamp-2">{(row.statement_html ?? '').replace(/<[^>]+>/g, ' ').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\s+/g, ' ').trim().slice(0, 220)}</p>
+          </div>
+          <ChevronRight className="w-4 h-4 text-gray-400 shrink-0" />
+        </Link>
+      ))}
     </div>
   )
 }
