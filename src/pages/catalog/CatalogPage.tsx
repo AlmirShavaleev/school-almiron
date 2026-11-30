@@ -4,6 +4,7 @@ import { BookOpen, ChevronLeft, ChevronRight, Search, X, AlertCircle, RefreshCw 
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   useCatalogSections,
+  useCatalogTasksBatch,
   useCatalogPhysicsTopicSections,
   DIRECTIONS,
   SUBJECT_FROM_SLUG,
@@ -15,6 +16,9 @@ import {
 } from '@/hooks/useCatalog'
 import { useAuthStore } from '@/store/authStore'
 import { CatalogHome } from '@/components/catalog/CatalogHome'
+import { TaskDisplayCard } from '@/components/catalog/TaskDisplayCard'
+import { AddToCartButton } from '@/components/catalog/AddToCartButton'
+import { CartBadge } from '@/components/catalog/CartBadge'
 import type { CatalogSection } from '@/hooks/useCatalog'
 
 function numFmt(n: number) {
@@ -242,7 +246,7 @@ export function parseTaskNumbers(value: string): number[] {
     .filter(n => Number.isSafeInteger(n) && n > 0)
 }
 
-type NumberSearchRow = { id: string; external_id: number; statement_html: string | null }
+type NumberSearchRow = { id: string; external_id: number }
 type NumberSearchState = { status: 'loading' | 'error' | 'done'; rows: NumberSearchRow[] }
 
 function TaskNumberResults({ query, subject, examType, subjectSlug, examSlug }: {
@@ -261,7 +265,7 @@ function TaskNumberResults({ query, subject, examType, subjectSlug, examSlug }: 
         // Same authenticated client and published-task restriction as the section search.
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const { data, error } = await (supabase as any).from('catalog_tasks')
-          .select('id, external_id, statement_html')
+          .select('id, external_id')
           .eq('subject', subject)
           .eq('exam_type', examType)
           .eq('is_published', true)
@@ -290,18 +294,46 @@ function TaskNumberResults({ query, subject, examType, subjectSlug, examSlug }: 
     <div className="space-y-3" data-testid="task-number-results">
       <p role="status" className="text-sm text-gray-600">Найдено номеров: {found.size} из {numbers.length}</p>
       {missing.length > 0 && <p className="text-sm text-gray-600">Не найдены в выбранном направлении: {missing.join(', ')}</p>}
-      {rows.map(row => (
-        <Link key={row.id}
-          to={`/catalog/task/${row.id}?subject=${subjectSlug}&exam=${examSlug}`}
-          className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 hover:border-primary-400 hover:bg-primary-50 transition-colors"
-        >
-          <div className="flex-1 min-w-0">
-            <div className="text-sm font-semibold text-primary-700">Задача #{row.external_id}</div>
-            <p className="text-sm text-gray-700 line-clamp-2">{(row.statement_html ?? '').replace(/<[^>]+>/g, ' ').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\s+/g, ' ').trim().slice(0, 220)}</p>
+      {rows.length > 0 && <FullTaskNumberResults rows={rows} subjectSlug={subjectSlug} examSlug={examSlug} />}
+    </div>
+  )
+}
+
+// Reuse the same batch loader and task renderer as collections; do not issue
+// an individual request per card or truncate Markdown/LaTeX/figure references.
+function FullTaskNumberResults({ rows, subjectSlug, examSlug }: {
+  rows: NumberSearchRow[]; subjectSlug: string; examSlug: string
+}) {
+  const [retry, setRetry] = useState(0)
+  return <FullTaskNumberCards key={retry} rows={rows} subjectSlug={subjectSlug} examSlug={examSlug} onRetry={() => setRetry(n => n + 1)} />
+}
+
+function FullTaskNumberCards({ rows, subjectSlug, examSlug, onRetry }: {
+  rows: NumberSearchRow[]; subjectSlug: string; examSlug: string; onRetry: () => void
+}) {
+  const ids = useMemo(() => rows.map(row => row.id), [rows])
+  const { tasks, loading, error } = useCatalogTasksBatch(ids)
+  if (loading) return <p role="status" className="text-sm text-gray-500">Загружаются условия и рисунки задач…</p>
+  if (error) return <ErrorState message={error} onRetry={onRetry} />
+
+  const byId = new Map(tasks.map(task => [task.id, task]))
+  return (
+    <div className="space-y-4" data-testid="full-task-number-results">
+      {rows.map((row, index) => {
+        const task = byId.get(row.id)
+        if (!task) return <p key={row.id} className="text-sm text-gray-500">Задача #{row.external_id}: условие пока недоступно.</p>
+        return (
+          <div key={row.id} className="space-y-1">
+            <div className="flex justify-end">
+              <Link to={`/catalog/task/${row.id}?subject=${subjectSlug}&exam=${examSlug}`}
+                className="text-xs text-primary-600 hover:underline">Открыть задачу #{row.external_id}</Link>
+            </div>
+            <TaskDisplayCard task={task} number={index + 1} examNumber={task.section?.exam_number ?? null}
+              extraActions={<AddToCartButton taskId={task.id} />} />
           </div>
-          <ChevronRight className="w-4 h-4 text-gray-400 shrink-0" />
-        </Link>
-      ))}
+        )
+      })}
+      <CartBadge />
     </div>
   )
 }
