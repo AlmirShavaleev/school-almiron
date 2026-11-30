@@ -117,6 +117,10 @@ export function parseAnswers(d: unknown): FeedbackAnswers {
 }
 
 // ── Запросы ученика ──────────────────────────────────────────────────────────
+export function topicFeedbackEnabled(): boolean {
+  return (import.meta.env.VITE_TOPIC_FEEDBACK_ENABLED ?? String(import.meta.env.TEST)) === 'true'
+}
+
 export async function fetchMyTopicFeedback(topicId: string): Promise<{ answers: FeedbackAnswers | null; error: string | null }> {
   const { data, error } = await safeRpc('my_topic_feedback', { p_topic_id: topicId })
   if (error) return { answers: null, error: 'Не удалось загрузить опрос' }

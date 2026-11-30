@@ -57,38 +57,36 @@ function json(body: unknown, status = 200) {
 
 // ── Наши материалы: видео → тема → курс ──────────────────────────────────
 //
-// Четырьмя плоскими запросами, а не вложенным embed PostgREST (§146). Склейка
-// в памяти — `joinMaterials` в core.ts.
-
+// Вложенные связи читаются по внешним ключам. Список ID в URL не растёт
+// с библиотекой, а постраничное чтение сохраняет материалы после лимита API.
 async function loadMaterials(admin: Admin): Promise<MaterialRow[]> {
-  const { data: items, error: itemsErr } = await admin
-    .from('topic_material_items')
-    .select('topic_id, url')
-    .eq('kind', 'video')
-  if (itemsErr) throw new Error(`материалы: ${itemsErr.message}`)
-
-  const rows = (items ?? []) as Array<{ topic_id: string; url: string | null }>
-  const topicIds = [...new Set(rows.map(r => r.topic_id).filter(Boolean))]
-  if (topicIds.length === 0) return []
-
-  const { data: topics, error: topicsErr } = await admin
-    .from('topics').select('id, title, module_id').in('id', topicIds)
-  if (topicsErr) throw new Error(`темы: ${topicsErr.message}`)
-  const topicRows = (topics ?? []) as Array<{ id: string; title: string | null; module_id: string }>
-
-  const moduleIds = [...new Set(topicRows.map(t => t.module_id).filter(Boolean))]
-  const { data: modules, error: modulesErr } = await admin
-    .from('modules').select('id, course_id').in('id', moduleIds)
-  if (modulesErr) throw new Error(`модули: ${modulesErr.message}`)
-  const moduleRows = (modules ?? []) as Array<{ id: string; course_id: string }>
-
-  const courseIds = [...new Set(moduleRows.map(m => m.course_id).filter(Boolean))]
-  const { data: courses, error: coursesErr } = await admin
-    .from('courses').select('id, title, is_template').in('id', courseIds)
-  if (coursesErr) throw new Error(`курсы: ${coursesErr.message}`)
-  const courseRows = (courses ?? []) as Array<{ id: string; title: string | null; is_template: boolean | null }>
-
-  return joinMaterials(rows, topicRows, moduleRows, courseRows)
+  type VideoItem = {
+    topic_id: string
+    url: string | null
+    topic: {
+      id: string
+      title: string | null
+      module_id: string
+      module: { id: string; course_id: string; course: { id: string; title: string | null; is_template: boolean | null } | null } | null
+    } | null
+  }
+  const pageSize = 500
+  const rows: VideoItem[] = []
+  for (let start = 0; ; start += pageSize) {
+    const { data, error } = await admin.from('topic_material_items')
+      .select('topic_id, url, topic:topics!topic_material_items_topic_id_fkey(id, title, module_id, module:modules(id, course_id, course:courses(id, title, is_template)))')
+      .eq('kind', 'video')
+      .order('id')
+      .range(start, start + pageSize - 1)
+    if (error) throw new Error(`материалы: ${error.message}`)
+    const page = (data ?? []) as unknown as VideoItem[]
+    rows.push(...page)
+    if (page.length < pageSize) break
+  }
+  const topics = rows.flatMap(row => row.topic ? [row.topic] : [])
+  const modules = topics.flatMap(topic => topic.module ? [topic.module] : [])
+  const courses = modules.flatMap(module => module.course ? [module.course] : [])
+  return joinMaterials(rows, topics, modules, courses)
 }
 
 function cacheOf(admin: Admin): StatsCache {
