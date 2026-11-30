@@ -61,6 +61,32 @@ describe('отметка присутствия', () => {
     expect(rpc.mock.calls[0]).toEqual(['school_presence_touch_with_time'])
   })
 
+  it('две вкладки отправляют одну успешную отметку на профиль за такт', async () => {
+    const key = 'almiron:presence:p-1'
+    let tail = Promise.resolve()
+    const request = vi.fn((_key: string, action: () => Promise<void>) => {
+      const next = tail.then(action)
+      tail = next.catch(() => {})
+      return next
+    })
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } })
+    try {
+      await act(async () => {
+        renderHook(() => useSchoolPresence())
+        renderHook(() => useSchoolPresence())
+      })
+      await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+      await tail
+      expect(rpc).toHaveBeenCalledExactlyOnceWith('school_presence_touch_with_time')
+    } finally {
+      localStorage.removeItem(key)
+      localStorage.removeItem(`${key}:visible`)
+      if (original) Object.defineProperty(navigator, 'locks', original)
+      else Reflect.deleteProperty(navigator, 'locks')
+    }
+  })
+
   it('гость не отмечается', async () => {
     profile = null
     renderHook(() => useSchoolPresence())

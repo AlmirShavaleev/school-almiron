@@ -32,6 +32,14 @@ const ACTIVITY_EVENTS = ['pointerdown', 'keydown'] as const
 export const TOUCH_TIMEOUT_MS = 5_000
 export const TOUCH_MIN_GAP_MS = PRESENCE_TOUCH_MS
 
+function readSharedTouch(key: string): number {
+  try { return Number(localStorage.getItem(key)) || 0 } catch { return 0 }
+}
+
+function saveSharedTouch(key: string, at: number): void {
+  try { localStorage.setItem(key, String(at)) } catch { /* storage can be unavailable */ }
+}
+
 export function useSchoolPresence() {
   const profile = useAuthStore(s => s.profile)
   const profileId = profile?.id ?? null
@@ -64,14 +72,35 @@ export function useSchoolPresence() {
       // Ошибку глушим намеренно: отметка присутствия не должна мешать работе,
       // как и счётчик визитов в App.tsx. Не прошла — человек пропадёт из
       // списка по истечении окна, и это честнее, чем сломанный экран.
+      const key = `almiron:presence:${profileId}`
+      async function update(share: boolean) {
+        if (stopped) return
+        const timed = measureTime && timeRpcAvailable && !document.hidden
+        if (share && now - readSharedTouch(timed ? `${key}:visible` : key) < TOUCH_MIN_GAP_MS) return
+        if (timed) {
+          const { error } = await touch('school_presence_touch_with_time')
+          if (stopped) return
+          if (!error) {
+            if (share) {
+              saveSharedTouch(key, now)
+              saveSharedTouch(`${key}:visible`, now)
+            }
+            return
+          }
+          if (error.code !== 'PGRST202' && error.code !== '42883') return
+          timeRpcAvailable = false
+        }
+        const { error } = await touch('school_presence_touch')
+        if (share && !error && !stopped) saveSharedTouch(key, now)
+      }
+
       async function send() {
         try {
-          if (measureTime && timeRpcAvailable && !document.hidden) {
-            const { error } = await touch('school_presence_touch_with_time')
-            if (error?.code !== 'PGRST202' && error?.code !== '42883') return
-            timeRpcAvailable = false
+          if (navigator.locks) {
+            await navigator.locks.request(key, async () => { await update(true) })
+          } else {
+            await update(false)
           }
-          if (!stopped) await touch('school_presence_touch')
         } catch {
           // Присутствие не должно мешать работе при сбое сети.
         } finally {
