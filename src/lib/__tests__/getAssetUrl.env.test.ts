@@ -31,6 +31,12 @@ describe('getAssetUrl with VITE_ASSETS_BASE_URL', () => {
     expect(getAssetUrl('physics-ege/241059/index-43c011cb268a4bf951af31036aef5642.svg')).toBe(
       '/assets/physics-legacy-v1/physics-ege/241059/index-43c011cb268a4bf951af31036aef5642.svg',
     )
+    for (const file of [
+      '150717/f-29-3-pict63.png', '150718/f-29-3-pict64.png', '273647/132107.png', '273648/132107_1.png',
+    ]) {
+      expect(getAssetUrl(`physics-ege/${file}`)).toBe(`/assets/physics-legacy-v1/physics-ege/${file}`)
+    }
+    expect(getAssetUrl('physics-ege/150718/missing.svg')).toBe('https://assets.alminion.ru/physics-ege/150718/missing.svg')
     expect(getAssetUrl('physics-ege/379701/175123%20(2).png')).toBe(
       '/assets/physics-legacy-v1/physics-ege/379701/175123%20(2).png',
     )
