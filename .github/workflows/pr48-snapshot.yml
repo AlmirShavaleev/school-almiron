@@ -1,0 +1,57 @@
+name: Snapshot production before PR 48
+on:
+  push:
+    branches: [ops/pr48-production-snapshot]
+    paths: [.github/workflows/pr48-snapshot.yml]
+
+permissions: {}
+concurrency:
+  group: almiron-test-vps
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Archive the active frontend and Nginx configuration on the VPS
+        env:
+          DEPLOY_PRIVATE_KEY: ${{ secrets.VPS_DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$DEPLOY_PRIVATE_KEY"
+          key="$RUNNER_TEMP/pr48-key"
+          known="$RUNNER_TEMP/pr48-known-hosts"
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$DEPLOY_PRIVATE_KEY" > "$key"
+          ssh-keyscan -T 10 -t ed25519 45.84.227.23 > "$known"
+          fingerprint=$(ssh-keygen -lf "$known" -E sha256 | awk '{print $2}')
+          test "$fingerprint" = 'SHA256:xDAxPUKVD20TWffiRqL/f5Y5OoHhjKTiF7OvcCZkC00'
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known" -i "$key" almiron-deploy@45.84.227.23 'bash -se' <<'SNAPSHOT'
+          set -euo pipefail
+          umask 077
+          release=$(realpath -e /srv/almiron/current)
+          test "$(dirname "$release")" = /srv/almiron/releases
+          test -s "$release/index.html"
+          mkdir -p "$HOME/almiron-backups"
+          backup=$(mktemp -d "$HOME/almiron-backups/pr48-XXXXXXXX")
+          tar -czf "$backup/frontend.tar.gz" -C "$release" .
+          tar -df <(gzip -dc "$backup/frontend.tar.gz") -C "$release" .
+          config=(nginx.conf)
+          for dir in conf.d sites-available sites-enabled modules-enabled snippets; do
+            if [ -d "/etc/nginx/$dir" ]; then config+=("$dir"); fi
+          done
+          for file in /etc/nginx/*.conf /etc/nginx/*_params /etc/nginx/mime.types; do
+            if [ -f "$file" ]; then config+=("$(basename "$file")"); fi
+          done
+          tar -czf "$backup/nginx.tar.gz" -C /etc/nginx "${config[@]}"
+          tar -df <(gzip -dc "$backup/nginx.tar.gz") -C /etc/nginx "${config[@]}"
+          test "$release" = "$(realpath -e /srv/almiron/current)"
+          printf '%s\n' "$release" > "$backup/active-release"
+          cd "$backup"
+          sha256sum frontend.tar.gz nginx.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          printf 'Verified snapshot at %s for %s\n' "$backup" "$release"
+          SNAPSHOT
+
