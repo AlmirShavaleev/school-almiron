@@ -9,7 +9,7 @@
  * скорости этого достаточно. Долю можно поменять без кода:
  * `VITE_RUM_SAMPLE_RATE` в Vercel (0…1).
  */
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import { routeChanged, startRum } from '@/lib/perf/rum'
 import { rumTransport } from '@/lib/perf/rumTransport'
@@ -25,7 +25,12 @@ export function rumSampleRate(raw: unknown = import.meta.env.VITE_RUM_SAMPLE_RAT
 
 export function RumTracker() {
   const { pathname } = useLocation()
+  const previousPath = useRef(pathname)
   useEffect(() => startRum(rumTransport, { sampleRate: rumSampleRate(), intervalMs: RUM_FLUSH_INTERVAL_MS }), [])
-  useEffect(() => { routeChanged(pathname) }, [pathname])
+  useEffect(() => {
+    if (previousPath.current === pathname) return
+    previousPath.current = pathname
+    routeChanged(pathname)
+  }, [pathname])
   return null
 }

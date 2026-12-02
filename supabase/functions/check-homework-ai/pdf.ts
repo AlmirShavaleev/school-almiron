@@ -150,12 +150,14 @@ async function initPdfium(PDFiumLibrary: { init: (o?: Record<string, unknown>) =
  * приходят и в ветке ошибки инференса, поэтому даже отказ модели отдаёт текст.
  */
 export async function parsePdf(
-  ai: { apiKey: string; baseUrl: string; parseModel: string },
+  ai: { apiKey: string; baseUrl: string; parseModel: string; deadline?: AbortSignal },
   file: { dataUrl: string; fileName: string; engine: ParseEngine },
 ): Promise<{ text: string; pages: number }> {
+  const timeout = AbortSignal.timeout(25_000)
+  const signal = ai.deadline ? AbortSignal.any([ai.deadline, timeout]) : timeout
   const response = await fetch(`${ai.baseUrl}/chat/completions`, {
     method: 'POST',
-    signal: AbortSignal.timeout(25_000),
+    signal,
     headers: {
       'Authorization': `Bearer ${ai.apiKey}`,
       'Content-Type': 'application/json',
@@ -180,6 +182,7 @@ export async function parsePdf(
   })
 
   const payload = await response.json().catch(() => null)
+  signal.throwIfAborted()
   const status = response.ok ? Number(payload?.error?.code) : response.status
   if ([402, 429, 500, 502, 503].includes(status)) throw new ProviderError(status)
   const parsed = extractAnnotationText(payload)

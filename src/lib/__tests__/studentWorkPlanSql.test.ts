@@ -142,7 +142,7 @@ beforeAll(async () => {
   await db.exec(readFileSync(path.join(MIGRATIONS, '20261013214307_student_home_courses.sql'), 'utf8'))
   originalHomeSql = await scalar<string>("select prosrc as value from pg_proc where oid='public.student_home_courses()'::regprocedure")
   workPlanOriginalFunctions = await Promise.all(workPlanReplacedFunctions.map(functionDefinition))
-  await db.exec(readFileSync(path.join(MIGRATIONS, '20261126214358_student_work_plans.sql'), 'utf8'))
+  await db.exec(readFileSync(path.join(MIGRATIONS, '20261126214358_student_work_plans.sql'), 'utf8').replace(/\r\n/g, '\n'))
   const noticesMigration = readdirSync(MIGRATIONS).find(file => file.endsWith('_student_work_plan_notices.sql'))
   if (!noticesMigration) throw new Error('Не найдена миграция уведомлений планов')
   await db.exec(readFileSync(path.join(MIGRATIONS, noticesMigration), 'utf8'))

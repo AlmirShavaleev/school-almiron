@@ -18,7 +18,7 @@ const CLOUD_FALLBACK = {
 
 // Test code must never inherit the deployed project's URL or credentials.
 const unitTest = import.meta.env.MODE === 'test'
-const supabaseUrl = unitTest ? 'http://127.0.0.1:54321' : CLOUD_FALLBACK.url
+const supabaseUrl = unitTest ? 'https://127.0.0.1:54321' : CLOUD_FALLBACK.url
 const supabaseAnonKey = unitTest ? 'local-test-key' : CLOUD_FALLBACK.anonKey
 
 if (!supabaseUrl || !supabaseAnonKey) {

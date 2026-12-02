@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react'
-import { noteScreenReady } from '@/lib/perf/rum'
+import { noteScreenReady, timingStart } from '@/lib/perf/rum'
 
 export function useScreenReadyTiming(screen: 'home' | 'course' | 'lesson', ready: boolean, scope?: string): void {
-  const timing = useRef({ startedAt: performance.now(), sent: false })
+  const timing = useRef({ startedAt: timingStart(), sent: false })
 
   useEffect(() => {
-    timing.current = { startedAt: performance.now(), sent: false }
+    timing.current = { startedAt: timingStart(), sent: false }
   }, [scope])
 
   useEffect(() => {

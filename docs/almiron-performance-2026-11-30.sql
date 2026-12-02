@@ -42,9 +42,9 @@ events as (
   where e.at >= b.since and e.at < b.until and e.role = 'student'
 )
 select kind,label,count(*) as sample_count,count(distinct profile_id) as students,
-  round(percentile_disc(0.50) within group (order by ms)) as p50_ms,
-  round(percentile_disc(0.95) within group (order by ms)) as p95_ms,
-  round(percentile_disc(0.99) within group (order by ms)) as p99_ms,
+  round(percentile_disc(0.50) within group (order by ms) filter (where ms > 0 and ms < 600000 and (kind <> 'api' or status between 200 and 399))) as p50_ms,
+  round(percentile_disc(0.95) within group (order by ms) filter (where ms > 0 and ms < 600000 and (kind <> 'api' or status between 200 and 399))) as p95_ms,
+  round(percentile_disc(0.99) within group (order by ms) filter (where ms > 0 and ms < 600000 and (kind <> 'api' or status between 200 and 399))) as p99_ms,
   count(*) filter (where status = 0) as network_errors,
   count(*) filter (where status between 400 and 499) as http_4xx,
   count(*) filter (where status >= 500) as http_5xx

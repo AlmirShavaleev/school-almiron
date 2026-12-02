@@ -27,11 +27,16 @@ function simulatedLatency(url) {
 
 async function studentJourney(browser, site) {
   if (!TARGETS.includes(site)) throw new Error('Use a local preview')
-  const context = await browser.newContext({ viewport: { width: 1050, height: 850 } })
-  const fixture = baseFixtures('student')
+  const teacher = process.argv.includes('--teacher')
+  const mobile = process.argv.includes('--mobile')
+  const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1050, height: 850 }, isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block' })
+  const persona = teacher ? personas.ownerTeacher : personas.student
+  const fixture = baseFixtures(teacher ? 'ownerTeacher' : 'student')
+  if (teacher) fixture.tables.profiles = fixture.tables.profiles.map(row =>
+    row.id === persona.user.id ? { ...row, role: 'teacher' } : row)
   fixture.tables.topic_homework_attempts = fixture.tables.topic_homework_attempts.map(row => ({ ...row }))
   fixture.tables.topic_homework_attempt_files = fixture.tables.topic_homework_attempt_files.map(row => ({ ...row }))
-  const session = makeSession(personas.student.user)
+  const session = makeSession(persona.user)
   const counts = {}
   const errors = []
   const pageErrors = []
@@ -103,10 +108,18 @@ async function studentJourney(browser, site) {
 
   try {
     await page.goto(site + '/login', { waitUntil: 'domcontentloaded' })
-    await page.locator('input[type=email]').fill(personas.student.user.email)
+    await page.locator('input[type=email]').fill(persona.user.email)
     await page.locator('input[type=password]').fill('test-password')
     let start = performance.now()
     await page.getByRole('button', { name: 'Войти', exact: true }).click()
+    if (teacher) {
+      await page.getByTestId('teacher-home').waitFor()
+      timings.login = Math.round(performance.now() - start)
+      await navigate('queue', '/homework-queue', '[data-testid=queue-filters]')
+      await page.getByTestId('queue-course-filter').waitFor()
+      if (pageErrors.length) throw new Error('Page error: ' + pageErrors[0])
+      return { timings, counts, errors }
+    }
     await page.getByTestId('student-home').waitFor()
     timings.login = Math.round(performance.now() - start)
     await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {})

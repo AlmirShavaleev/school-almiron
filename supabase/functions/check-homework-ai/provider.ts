@@ -13,6 +13,9 @@ export interface HomeworkVolume { pages: number; numberedTasks: number; material
 // Gemini bills reasoning and visible JSON against the same output allowance.
 // Reserve room above the observed ~8k p95, scaling to the original cap for long work.
 export function homeworkTokenLimit(modelCap: number, volume: HomeworkVolume): number {
-  const content = Math.max(volume.pages * 768, volume.numberedTasks * 384)
-  return Math.min(modelCap, 8192 + content + Math.ceil(volume.materialChars / 16) + (volume.criteria ? 1024 : 0))
+  const content = Math.max(volume.pages * 384, volume.numberedTasks * 256)
+  // In the 30-day sample, two long reference sets needed 10,571 and 13,131
+  // output tokens. Preserve headroom for similar worksheets and rubrics.
+  const reserve = volume.materialChars >= 16_000 ? 13_312 : 8192
+  return Math.min(modelCap, reserve + content + (volume.criteria ? 1024 : 0))
 }

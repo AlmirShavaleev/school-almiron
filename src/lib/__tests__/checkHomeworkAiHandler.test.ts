@@ -112,7 +112,7 @@ describe('боевой путь (без benchmark)', () => {
     expect(call.hasSignal).toBe(true)
     expect(call.headers.Authorization).toBe(`Bearer ${ENV.AI_API_KEY}`)
     expect(Object.keys(call.body as object)).toEqual(['model', 'messages', 'response_format', 'max_tokens'])
-    expect(call.body).toMatchObject({ model: 'google/gemini-3.8-flash', response_format: { type: 'json_object' }, max_tokens: 9728 })
+    expect(call.body).toMatchObject({ model: 'google/gemini-3.8-flash', response_format: { type: 'json_object' }, max_tokens: 8960 })
   })
 
   it('привязывает фото к номеру и показывает пропущенное решение при неполной сдаче', async () => {
@@ -351,7 +351,7 @@ describe('01.10: перепроверка очереди сервером (queue
     const done = jobs.filter(c => firstOp(c) === 'update').map(c => c.ops[0][1] as Record<string, unknown>)
     expect(done.map(d => d.status)).toEqual(['processing', 'done'])
     expect(done[1]).toMatchObject({ model: 'google/gemini-3.8-flash' })
-    expect(state.fetches[0].body).toMatchObject({ model: 'google/gemini-3.8-flash', max_tokens: 9728 })
+    expect(state.fetches[0].body).toMatchObject({ model: 'google/gemini-3.8-flash', max_tokens: 8960 })
     expect(touched('topic_homework_ai_findings')).toHaveLength(1)
     expect(touched('ai_benchmark_results')).toHaveLength(0)
   })

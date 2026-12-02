@@ -234,13 +234,20 @@ Deno.serve(async (req) => {
     if (!apiKey) throw new Error('Переменная AI_API_KEY не настроена в проекте')
     const model = modelOverride ?? (Deno.env.get('AI_MODEL') || DEFAULT_MODEL)
     const baseUrl = (Deno.env.get('AI_BASE_URL') || DEFAULT_BASE_URL).replace(/\/+$/, '')
+    let needsFullBudget = false
+    if (body.previous_job_id) {
+      const { data: previous } = await admin.from('topic_homework_ai_jobs')
+        .select('last_error').eq('id', body.previous_job_id).eq('attempt_id', attemptId)
+        .eq('status', 'failed').maybeSingle()
+      needsFullBudget = previous?.last_error?.startsWith('Ответ модели достиг лимита.') === true
+    }
 
     // Шаги 2–5 — общие с замером §247 (`runCheck`): эталон, условие,
     // критерии, страницы, промпт, модель, таблица и фильтр находок.
     const check = await runCheck(admin, attemptId, { apiKey, baseUrl, model }, {
       requestBody: (messages, volume) => {
         const body = chatRequestBody(model, messages)
-        return { ...body, max_tokens: homeworkTokenLimit(Number(body.max_tokens), volume) }
+        return needsFullBudget ? body : { ...body, max_tokens: homeworkTokenLimit(Number(body.max_tokens), volume) }
       },
       timeoutMs: 90_000,
       logTag: { model, jobId },
@@ -335,7 +342,7 @@ Deno.serve(async (req) => {
 
     return json({ job_id: jobId, findings: rows.length })
   } catch (err) {
-    const message = err instanceof Error && ['TimeoutError', 'AbortError'].includes(err.name)
+    const message = typeof err === 'object' && err !== null && 'name' in err && ['TimeoutError', 'AbortError'].includes(String(err.name))
       ? new ProviderError(408).message : err instanceof Error ? err.message : String(err)
     if (jobId) {
       await admin.from('topic_homework_ai_jobs').update({
@@ -413,6 +420,7 @@ async function runCheck(
   },
 ): Promise<CheckResult> {
   const { apiKey, baseUrl, model } = ai
+  const deadline = AbortSignal.timeout(180_000)
   const probe = opts.probe
 
   // Шаг 2. Условие задания и решение из материалов темы — контекст для модели.
@@ -438,7 +446,7 @@ async function runCheck(
   // не нужна (требование владельца 16.08).
   let reference: ReferenceResult
   try {
-    reference = await loadMaterialText(admin, topicId, { apiKey, baseUrl }, SOLUTION_SPEC)
+    reference = await loadMaterialText(admin, topicId, { apiKey, baseUrl, deadline }, SOLUTION_SPEC)
   } catch (err) {
     if (err instanceof ProviderError) throw err
     reference = {
@@ -455,7 +463,7 @@ async function runCheck(
   // кэш по материалу, провал — «проверим без условия», а не падение.
   let worksheet: ReferenceResult
   try {
-    worksheet = await loadMaterialText(admin, topicId, { apiKey, baseUrl }, WORKSHEET_SPEC)
+    worksheet = await loadMaterialText(admin, topicId, { apiKey, baseUrl, deadline }, WORKSHEET_SPEC)
   } catch (err) {
     if (err instanceof ProviderError) throw err
     worksheet = {
@@ -470,7 +478,7 @@ async function runCheck(
   // рубрики нет: 'missing', блока в промпте нет.
   let criteria: ReferenceResult
   try {
-    criteria = await loadMaterialText(admin, topicId, { apiKey, baseUrl }, CRITERIA_SPEC)
+    criteria = await loadMaterialText(admin, topicId, { apiKey, baseUrl, deadline }, CRITERIA_SPEC)
   } catch (err) {
     if (err instanceof ProviderError) throw err
     criteria = {
@@ -555,6 +563,7 @@ async function runCheck(
   // Для проверки учитываем объём работы, для замера сохраняем заданный потолок.
   // `benchmarkRequestBody` (замер §247); сообщения у обоих одни и те же.
   const modelStartedAt = Date.now()
+  const signal = AbortSignal.any([deadline, AbortSignal.timeout(opts.timeoutMs ?? 90_000)])
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -567,10 +576,11 @@ async function runCheck(
       pages: sent.length, numberedTasks: checkedPhotoNumbers.length, criteria: withPoints,
       materialChars: worksheet.text.length + solutionText.length + criteria.text.length,
     })),
-    ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),
+    signal,
   })
 
   const payload = await response.json().catch(() => null)
+  signal.throwIfAborted()
   if (probe) {
     probe.payload = payload
     probe.modelMs = Date.now() - modelStartedAt
@@ -1074,7 +1084,7 @@ const CRITERIA_SPEC: MaterialSpec = {
 async function loadMaterialText(
   admin: ReturnType<typeof createClient>,
   topicId: string | null,
-  ai: { apiKey: string; baseUrl: string },
+  ai: { apiKey: string; baseUrl: string; deadline: AbortSignal },
   spec: MaterialSpec,
 ): Promise<ReferenceResult> {
   if (!topicId) return NO_REFERENCE('missing')
@@ -1174,6 +1184,7 @@ async function loadMaterialText(
       reasons.push(tooLittleTextReason(engine, parsed.text, parsed.pages))
     } catch (err) {
       if (err instanceof ProviderError) throw err
+      if (err instanceof Error && ['AbortError', 'TimeoutError'].includes(err.name)) throw new ProviderError(408)
       reasons.push(`движок ${engine}: ${err instanceof Error ? err.message : String(err)}`)
     }
     engine = nextEngine(engine)

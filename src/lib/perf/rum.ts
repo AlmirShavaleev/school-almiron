@@ -36,7 +36,7 @@ export interface PerfEvent {
 const MAX_QUEUE = 1000
 const BATCH = 200
 const QUIET_MS = 300
-const ROUTE_CAP_MS = 60_000
+const STORAGE_CEILING_MS = 600_000
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
 
@@ -109,15 +109,37 @@ export function queueSize(): number {
 
 // ── запросы к Supabase и «вкладка готова» ──────────────────────────────────
 
-let inflight = 0
 let routeStart: number | null = null
 let routeLabelNow = ''
 let lastEnd = 0
-let quietTimer: ReturnType<typeof setTimeout> | null = null
+let inflight = 0
 let sawRequest = false
+let routeGeneration = 0
+let visibilityGeneration = 0
+let quietTimer: ReturnType<typeof setTimeout> | null = null
 
 function now(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+function observable() {
+  return document.visibilityState !== 'hidden' && navigator.onLine !== false
+}
+
+export function timingStart() {
+  return { at: now(), generation: visibilityGeneration, visible: observable() }
+}
+
+function recordDuration(kind: PerfKind, label: string, duration: number, status?: number) {
+  if (Math.round(duration) > 0 && duration < STORAGE_CEILING_MS) record(kind, label, duration, status)
+}
+
+function interruptTiming() {
+  visibilityGeneration++
+  routeGeneration++
+  routeStart = null
+  inflight = 0
+  if (quietTimer) clearTimeout(quietTimer)
 }
 
 function scheduleRouteDone() {
@@ -126,56 +148,62 @@ function scheduleRouteDone() {
   quietTimer = setTimeout(() => {
     quietTimer = null
     if (routeStart == null || inflight > 0) return
-    const end = sawRequest ? lastEnd : now()
-    record('route', routeLabelNow, Math.min(end - routeStart, ROUTE_CAP_MS))
+    if (observable()) recordDuration('route', routeLabelNow, (sawRequest ? lastEnd : now()) - routeStart)
     routeStart = null
   }, QUIET_MS)
 }
 
-/** Смена маршрута: начать отсчёт «сколько ждём вкладку». */
 export function routeChanged(pathname: string): void {
-  routeStart = now()
+  routeGeneration++
+  inflight = 0
+  routeStart = observable() ? now() : null
   routeLabelNow = routeLabel(pathname)
   sawRequest = false
   scheduleRouteDone()
   markAlive()
 }
 
-export function noteScreenReady(screen: 'home' | 'course' | 'lesson', startedAt: number): void {
-  record('nav', `ready ${screen}`, now() - startedAt)
+export function noteScreenReady(screen: 'home' | 'course' | 'lesson', start: ReturnType<typeof timingStart>): void {
+  if (start.visible && observable() && start.generation === visibilityGeneration)
+    recordDuration('nav', `ready ${screen}`, now() - start.at)
 }
 
-/** Обёртка над fetch клиента Supabase: меряет, ничего не меняет в запросе. */
 export function timedFetch(base: typeof fetch): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const method = init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET')
     const label = apiLabel(url, method)
     if (!label) return base(input, init)
-    const t0 = now()
-    inflight += 1
+    const start = timingStart()
+    const generation = routeGeneration
+    inflight++
     if (routeStart != null) sawRequest = true
-    let status: number | undefined
+    let status = 0
+    let aborted = false
     try {
       const res = await base(input, init)
       status = res.status
       return res
-    } catch (e) {
-      status = 0
-      throw e
+    } catch (err) {
+      aborted = (err as { name?: string } | null)?.name === 'AbortError'
+      throw err
     } finally {
-      const t1 = now()
-      inflight = Math.max(0, inflight - 1)
-      lastEnd = t1
-      record('api', label, t1 - t0, status)
-      if (inflight === 0) scheduleRouteDone()
+      const end = now()
+      if (start.visible && observable() && start.generation === visibilityGeneration && !aborted)
+        record('api', label, end - start.at, status)
+      if (generation === routeGeneration) {
+        inflight--
+        lastEnd = end
+        if (aborted || !status) routeStart = null
+        if (inflight === 0) scheduleRouteDone()
+      }
     }
   }
 }
 
 // ── диагностика перезагрузок и ошибок (21.10) ────────────────────────────────
 
-const PENDING_KEY = 'rum:pending'
+const PENDING_KEY = 'rum:pending:v2'
 const DIAGNOSTICS_KEY = 'rum:diagnostics'
 const TAB_KEY = 'rum:tab'
 const MAX_ERRORS = 20
@@ -485,12 +513,13 @@ export function startRum(
   }
   const onVisibility = () => {
     if (document.visibilityState !== 'hidden') { markVisible(); return }
+    interruptTiming()
     markHidden()
     noteNav('hide')
     // Частые уходы в фон копят события до обычной пачки, а не шлют каждый раз.
     if (Date.now() - lastSentAt >= minHideGap) flushOnExit()
   }
-  const onPageHide = () => { markClosed(); flushOnExit() }
+  const onPageHide = () => { interruptTiming(); markClosed(); flushOnExit() }
   // Вернулись из bfcache — страница та же и живая: отметку ставим заново.
   const onPageShow = (e: PageTransitionEvent) => { if (e.persisted) markOpen() }
   checkCrash()
@@ -501,6 +530,7 @@ export function startRum(
   const pendingTimers = [1500, 5000].map(ms => setTimeout(sendPending, ms))
   recordNavigationTiming()
   document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('offline', interruptTiming)
   window.addEventListener('pagehide', onPageHide)
   window.addEventListener('pageshow', onPageShow)
 
@@ -508,6 +538,7 @@ export function startRum(
     clearInterval(timer)
     pendingTimers.forEach(clearTimeout)
     document.removeEventListener('visibilitychange', onVisibility)
+    window.removeEventListener('offline', interruptTiming)
     window.removeEventListener('pagehide', onPageHide)
     window.removeEventListener('pageshow', onPageShow)
     window.removeEventListener('error', onError)
