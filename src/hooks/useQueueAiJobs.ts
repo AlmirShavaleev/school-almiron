@@ -11,6 +11,7 @@ import type { AiConfidence, AiGrading, AiJobStatus } from '@/lib/aiHomeworkCheck
  * видимые попытки, а не по запросу на строку.
  */
 export interface QueueAiJob {
+  jobId?: string
   attemptId: string
   status: AiJobStatus
   findings: number
@@ -77,6 +78,7 @@ export function useQueueAiJobs(attemptIds: string[]) {
     const next: Record<string, QueueAiJob> = {}
     for (const [attemptId, r] of firstByAttempt) {
       next[attemptId] = {
+        jobId: r.id,
         attemptId,
         status: r.status,
         findings: counts.get(r.id) ?? 0,
@@ -143,31 +145,29 @@ export function useQueueAiJobs(attemptIds: string[]) {
     if (ids.length === 0) return
     setRunning(new Set(ids))
 
-    await Promise.all(ids.map(id =>
-      supabase.rpc('topic_homework_ai_request_check', { p_attempt_id: id }).then(() => undefined, () => undefined),
-    ))
-    await load(ids)
-
-    const queue = [...ids]
+    const queue = [...new Set(ids)]
     async function worker() {
       for (;;) {
         const id = queue.shift()
         if (!id) return
         try {
-          await supabase.functions.invoke('check-homework-ai', { body: { attempt_id: id } })
+          const { data } = await supabase.functions.invoke('check-homework-ai', {
+            body: { attempt_id: id, previous_job_id: jobs[id]?.jobId ?? null },
+          })
+          if (data?.provider_status === 402) queue.length = 0
         } catch { /* причина осядет в job.last_error, её покажет строка */ }
         setRunning(prev => {
           const next = new Set(prev)
           next.delete(id)
           return next
         })
-        await load(ids)
+        await load([id])
       }
     }
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker))
     await load(ids)
     setRunning(new Set())
-  }, [load])
+  }, [jobs, load])
 
   return { jobs, running, runChecks, reload: () => load(idsKey ? idsKey.split(',') : []) }
 }

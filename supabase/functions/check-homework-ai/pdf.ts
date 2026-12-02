@@ -1,3 +1,4 @@
+import { ProviderError } from './provider.ts'
 // Рендер PDF в JPEG и разбор PDF в текст — вынесены из index.ts в §222b без
 // изменения поведения: ими же пользуется проверка второй части пробника
 // (supabase/functions/check-mock-exam-ai). Всё, что сказано в index.ts про
@@ -154,6 +155,7 @@ export async function parsePdf(
 ): Promise<{ text: string; pages: number }> {
   const response = await fetch(`${ai.baseUrl}/chat/completions`, {
     method: 'POST',
+    signal: AbortSignal.timeout(25_000),
     headers: {
       'Authorization': `Bearer ${ai.apiKey}`,
       'Content-Type': 'application/json',
@@ -178,6 +180,8 @@ export async function parsePdf(
   })
 
   const payload = await response.json().catch(() => null)
+  const status = response.ok ? Number(payload?.error?.code) : response.status
+  if ([402, 429, 500, 502, 503].includes(status)) throw new ProviderError(status)
   const parsed = extractAnnotationText(payload)
   if (parsed.text) return parsed
   if (!response.ok) {

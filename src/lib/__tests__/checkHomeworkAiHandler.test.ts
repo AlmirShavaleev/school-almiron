@@ -109,10 +109,10 @@ describe('боевой путь (без benchmark)', () => {
     expect(state.fetches).toHaveLength(1)
     const call = state.fetches[0]
     expect(call.url).toBe('https://openrouter.ai/api/v1/chat/completions')
-    expect(call.hasSignal).toBe(false)
+    expect(call.hasSignal).toBe(true)
     expect(call.headers.Authorization).toBe(`Bearer ${ENV.AI_API_KEY}`)
     expect(Object.keys(call.body as object)).toEqual(['model', 'messages', 'response_format', 'max_tokens'])
-    expect(call.body).toMatchObject({ model: 'google/gemini-3.8-flash', response_format: { type: 'json_object' }, max_tokens: 16000 })
+    expect(call.body).toMatchObject({ model: 'google/gemini-3.8-flash', response_format: { type: 'json_object' }, max_tokens: 9728 })
   })
 
   it('привязывает фото к номеру и показывает пропущенное решение при неполной сдаче', async () => {
@@ -171,13 +171,35 @@ describe('боевой путь (без benchmark)', () => {
     expect(writes()).toHaveLength(0)
   })
 
-  it('провал модели — задача failed с причиной, ответ 200', async () => {
-    state.model = { status: 502, body: { error: { message: 'upstream down' } } }
+  it.each([402, 429, 500, 502, 503])('fails once on provider HTTP %i', async status => {
+    state.model = { status, body: { error: { code: status } } }
     const res = await handler(post({ attempt_id: ATTEMPT_ID }))
-    expect(await res.json()).toEqual({ error: 'Модель отказала: 502 upstream down', job_id: 'job-1' })
-    const last = touched('topic_homework_ai_jobs').at(-1)!.ops[0][1]
-    expect(last).toMatchObject({ status: 'failed', last_error: 'Модель отказала: 502 upstream down' })
+    expect(await res.json()).toMatchObject({ error: expect.stringContaining(String(status)), provider_status: status })
+    expect(touched('topic_homework_ai_jobs').at(-1)!.ops[0][1]).toMatchObject({ status: 'failed' })
+    expect(state.fetches).toHaveLength(1)
   })
+
+  it('reuses an already claimed job without touching its result or calling the provider', async () => {
+    state.tables.claimLost = true
+    const res = await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
+    expect(await res.json()).toEqual({ job_id: 'job-1', reused: true })
+    expect(touched('topic_homework_ai_request_once')).toHaveLength(1)
+    const jobs = touched('topic_homework_ai_jobs')
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0].ops).toContainEqual(['eq', 'status', 'pending'])
+    expect(state.fetches).toHaveLength(0)
+  })
+
+  it('records timeout and refuses a truncated grade', async () => {
+    state.model = { throws: new DOMException('deadline', 'TimeoutError') }
+    const timeout = await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect((await timeout.json()).error).toContain('408')
+    state.model = { status: 200, body: { choices: [{ finish_reason: 'length', message: { content: '{}' } }] } }
+    const truncated = await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect((await truncated.json()).error).toContain('лимита')
+    expect(touched('topic_homework_ai_findings')).toHaveLength(0)
+  })
+
 })
 
 describe('замер §247: доступ', () => {
@@ -262,7 +284,7 @@ describe('замер §247: прогон', () => {
     const bench = state.fetches[0].body as Record<string, unknown>
     expect(bench.model).toBe(combat.model)
     expect(bench.messages).toEqual(combat.messages)
-    expect(bench.max_tokens).toBe(combat.max_tokens)
+    expect(Number(bench.max_tokens)).toBeGreaterThan(Number(combat.max_tokens))
   })
 
   it('отказ модели — строка error с причиной, HTTP 200', async () => {
@@ -329,7 +351,7 @@ describe('01.10: перепроверка очереди сервером (queue
     const done = jobs.filter(c => firstOp(c) === 'update').map(c => c.ops[0][1] as Record<string, unknown>)
     expect(done.map(d => d.status)).toEqual(['processing', 'done'])
     expect(done[1]).toMatchObject({ model: 'google/gemini-3.8-flash' })
-    expect(state.fetches[0].body).toMatchObject({ model: 'google/gemini-3.8-flash', max_tokens: 16000 })
+    expect(state.fetches[0].body).toMatchObject({ model: 'google/gemini-3.8-flash', max_tokens: 9728 })
     expect(touched('topic_homework_ai_findings')).toHaveLength(1)
     expect(touched('ai_benchmark_results')).toHaveLength(0)
   })
