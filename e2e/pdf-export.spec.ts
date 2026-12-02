@@ -16,14 +16,17 @@ import { PDF_FIXTURES_FILE, type PdfFixtures } from './global-setup'
 // [E2E]-prefixed collections before this file runs and writes their ids
 // here; e2e/global-teardown.ts deletes them after the whole run (pass or
 // fail). See e2e/pdf-fixtures.ts for the guarded create/delete lifecycle.
-const fixtures: PdfFixtures = JSON.parse(fs.readFileSync(PDF_FIXTURES_FILE, 'utf8'))
-const COLLECTION_1  = fixtures.collection1
-const COLLECTION_15 = fixtures.collection15
-const COLLECTION_30 = fixtures.collection30
+let COLLECTION_1: string
+let COLLECTION_15: string
+let COLLECTION_30: string
 
 const PDF_DIR = path.resolve('test-results/pdf')
 
 test.beforeAll(async () => {
+  const fixtures: PdfFixtures = JSON.parse(fs.readFileSync(PDF_FIXTURES_FILE, 'utf8'))
+  COLLECTION_1 = fixtures.collection1
+  COLLECTION_15 = fixtures.collection15
+  COLLECTION_30 = fixtures.collection30
   fs.mkdirSync(PDF_DIR, { recursive: true })
 })
 

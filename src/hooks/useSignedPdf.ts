@@ -51,7 +51,7 @@ async function load(bucket: PrivateBucket, path: string, sensitive: boolean): Pr
     assertActive()
     return doc
   } catch (error) {
-    await doc.destroy()
+    await doc.loadingTask.destroy().catch(() => undefined)
     throw error
   }
 }
