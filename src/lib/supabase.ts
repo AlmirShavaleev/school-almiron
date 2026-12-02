@@ -16,8 +16,10 @@ const CLOUD_FALLBACK = {
     'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imt0aGZvenlmcnVvcndqaHZ2c2J3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA5MjYzNjQsImV4cCI6MjA5NjUwMjM2NH0.P6SiNXfezXnKqyYWhHL-hUSMQDEtSTOP7A3Ev6tfeLY',
 }
 
-const supabaseUrl = CLOUD_FALLBACK.url
-const supabaseAnonKey = CLOUD_FALLBACK.anonKey
+// Test code must never inherit the deployed project's URL or credentials.
+const unitTest = import.meta.env.MODE === 'test'
+const supabaseUrl = unitTest ? 'http://127.0.0.1:54321' : CLOUD_FALLBACK.url
+const supabaseAnonKey = unitTest ? 'local-test-key' : CLOUD_FALLBACK.anonKey
 
 if (!supabaseUrl || !supabaseAnonKey) {
   console.warn('Supabase credentials not set. Using demo mode.')

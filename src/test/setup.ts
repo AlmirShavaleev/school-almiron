@@ -2,6 +2,9 @@ import '@testing-library/jest-dom'
 import { cleanup } from '@testing-library/react'
 import { afterEach, vi } from 'vitest'
 
+// A missing fetch mock used to send synthetic pupil and teacher IDs to production.
+globalThis.fetch = async () => { throw new Error('Unexpected network request in a unit test. Install a fetch mock.') }
+
 const mockCanvasContext = {
   canvas: undefined as HTMLCanvasElement | undefined,
   clearRect: () => {},
