@@ -35,7 +35,7 @@ export const supabase = createClient<Database>(
   // 15.11: RPC, которой нет в базе (PGRST202), 10 минут не зовём повторно;
   // одинаковые чтения — один запрос (readCoalesce.ts); одновременные чтения RPC —
   // одним rpc_batch (rpcBatch.ts).
-  { global: { fetch: timedFetch(skipMissingRpc(coalesceReads(batchRpc((input, init) => fetch(input, init))))) } },
+  { global: { fetch: skipMissingRpc(coalesceReads(batchRpc(timedFetch((input, init) => fetch(input, init))))) } },
 )
 
 export const SUPABASE_URL = supabaseUrl || 'https://placeholder.supabase.co'
