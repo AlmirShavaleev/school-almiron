@@ -100,6 +100,30 @@ describe('замер', () => {
     expect(takeBatch()[0]).toMatchObject({ k: 'api', s: 0 })
   })
 
+  it('не записывает отменённый запрос и прерванный переход в выборку задержек', async () => {
+    vi.useFakeTimers()
+    const abort = new DOMException('cancelled', 'AbortError')
+    const fetchApi = timedFetch(async () => { throw abort })
+    routeChanged('/my-homework')
+    await expect(fetchApi('https://p.supabase.co/rest/v1/topics')).rejects.toBe(abort)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(takeBatch()).toEqual([])
+  })
+
+  it('завершение запроса предыдущего маршрута не завышает время нового', async () => {
+    vi.useFakeTimers()
+    let complete!: () => void
+    const fetchApi = timedFetch(() => new Promise<Response>(resolve => { complete = () => resolve(new Response('{}')) }))
+    routeChanged('/student')
+    const oldRequest = fetchApi('https://p.supabase.co/rest/v1/topics')
+    routeChanged('/my-homework')
+    await vi.advanceTimersByTimeAsync(320)
+    expect(takeBatch()).toMatchObject([{ k: 'route', l: '/my-homework', ms: 300 }])
+    complete()
+    await oldRequest
+    expect(takeBatch()).toMatchObject([{ k: 'api' }])
+  })
+
   it('вкладка: от смены маршрута до конца последнего запроса + 300 мс тишины', async () => {
     vi.useFakeTimers()
     let release!: () => void

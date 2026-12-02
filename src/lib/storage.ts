@@ -1,4 +1,6 @@
 import { supabase } from '@/lib/supabase'
+import { useAuthStore } from '@/store/authStore'
+import { captureAuthOperation } from '@/lib/draftIdentity'
 
 /**
  * Private-bucket file access helpers.
@@ -104,8 +106,14 @@ const urlCache = new Map<string, CachedUrl>()
  */
 const inflight = new Map<string, Promise<string | null>>()
 
-function cacheKey(bucket: string, path: string, expiresIn: number, downloadName?: string): string {
-  return `${bucket}|${path}|${expiresIn}|${downloadName ?? ''}`
+function cacheScope(): string | null {
+  const auth = useAuthStore.getState?.()
+  const expires = auth?.session?.expires_at
+  if (expires != null && expires * 1000 <= Date.now()) return null
+  const user = auth?.session?.user?.id
+  if (user && user !== auth?.user?.id) return null
+  if (!user && !import.meta.env.TEST) return null
+  return `v2|${user ?? 'test'}|${auth?.identityEpoch ?? 0}|`
 }
 
 /**
@@ -159,7 +167,9 @@ function sessionDelete(key: string): void {
 export function forgetSignedUrl(bucket: PrivateBucket, path: string | null | undefined): void {
   const clean = extractStoragePath(path, bucket)
   if (!clean) return
-  const prefix = `${bucket}|${clean}|`
+  const scope = cacheScope()
+  if (!scope) return
+  const prefix = `${scope}${bucket}|${clean}|`
   for (const key of [...urlCache.keys()]) {
     if (key.startsWith(prefix)) urlCache.delete(key)
   }
@@ -209,7 +219,10 @@ export async function getSignedFileUrl(
   // If it's some foreign absolute URL we can't sign, return it untouched.
   if (/^https?:\/\//i.test(clean)) return clean
 
-  const key = cacheKey(bucket, clean, expiresIn, downloadName)
+  const scope = cacheScope()
+  if (!scope) throw new Error('Войдите заново, чтобы открыть файл')
+  const assertActive = captureAuthOperation()
+  const key = `${scope}${bucket}|${clean}|${expiresIn}|${downloadName ?? ''}`
 
   const cached = urlCache.get(key) ?? sessionGet(key)
   if (cached && cached.goodUntilMs > Date.now()) {
@@ -232,6 +245,8 @@ export async function getSignedFileUrl(
     .from(bucket)
     .createSignedUrl(clean, expiresIn, downloadName ? { download: downloadName } : undefined)
     .then(({ data, error }) => {
+      assertActive()
+      if (scope !== cacheScope()) throw new Error('Сессия изменилась. Откройте файл заново.')
       if (error || !data) throw new Error('Не удалось получить ссылку на файл: ' + (error?.message ?? 'unknown'))
       const entry: CachedUrl = {
         url: data.signedUrl,

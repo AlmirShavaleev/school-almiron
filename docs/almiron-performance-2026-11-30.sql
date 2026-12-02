@@ -33,6 +33,8 @@ events as (
         then e.label
       when e.kind = 'nav' and e.label in ('ready home', 'ready course', 'ready lesson', 'submit homework ok', 'submit homework failed')
         then e.label
+      when e.kind = 'nav' and e.label ~ '^(ttfb|dcl|lcp) (/[A-Za-z0-9_:/-]*)$'
+        then split_part(e.label, ' ', 1)
       when e.kind = 'route' and e.label in ('/student','/my-course/:id','/my-course/:id/topic/:id','/my-homework')
         then e.label
       else 'other'
@@ -42,6 +44,7 @@ events as (
   where e.at >= b.since and e.at < b.until and e.role = 'student'
 )
 select kind,label,count(*) as sample_count,count(distinct profile_id) as students,
+  count(*) filter (where ms > 0 and ms < 600000 and (kind <> 'api' or status between 200 and 399)) as timed_samples,
   round(percentile_disc(0.50) within group (order by ms) filter (where ms > 0 and ms < 600000 and (kind <> 'api' or status between 200 and 399))) as p50_ms,
   round(percentile_disc(0.95) within group (order by ms) filter (where ms > 0 and ms < 600000 and (kind <> 'api' or status between 200 and 399))) as p95_ms,
   round(percentile_disc(0.99) within group (order by ms) filter (where ms > 0 and ms < 600000 and (kind <> 'api' or status between 200 and 399))) as p99_ms,
