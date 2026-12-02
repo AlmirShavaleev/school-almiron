@@ -1,3 +1,4 @@
+import { testBackend } from './testBackend'
 import { test, expect, chromium, type BrowserContext } from '@playwright/test'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import fs from 'fs'
@@ -11,7 +12,7 @@ import { AUTH_FILE } from './global-setup'
  * возвращает на доработку → ученик пересдаёт → преподаватель принимает с
  * баллом → ученик видит оценку и комментарий в теме и в журнале.
  *
- * БАЗА БОЕВАЯ — тот же принцип, что и в e2e/pdf-fixtures.ts:
+ * Тестовая база — тот же принцип, что и в e2e/pdf-fixtures.ts:
  *   1. Всё созданное этим спеком помечено префиксом [E2E].
  *   2. Удаляется в teardown ТОЛЬКО по этому префиксу (перечитан из базы, а
  *      не доверяем переменной в памяти).
@@ -24,52 +25,13 @@ import { AUTH_FILE } from './global-setup'
  * таблицы, не bucket. Тот же компромисс уже принят в review-cycle.spec.ts.
  */
 
-// ─── Allow-list проекта (скопировано из e2e/pdf-fixtures.ts) ─────────────────
-
-function loadDotEnvOnce() {
-  const envPath = path.resolve('.env')
-  if (!fs.existsSync(envPath)) return
-  for (const line of fs.readFileSync(envPath, 'utf8').split('\n')) {
-    const eq = line.indexOf('=')
-    if (eq === -1) continue
-    const key = line.slice(0, eq).trim()
-    if (!key || key.startsWith('#') || process.env[key] !== undefined) continue
-    process.env[key] = line.slice(eq + 1).trim()
-  }
-}
-loadDotEnvOnce()
-
 const E2E_PREFIX = '[E2E]'
-const ALLOWED_PROJECT_REF = 'kthfozyfruorwjhvvsbw'
-
-function getProjectRef(url: string): string {
-  const match = url.match(/^https?:\/\/([a-z0-9]+)\.supabase\.co/i)
-  if (!match) throw new Error(`Cannot parse Supabase project ref from URL: ${url}`)
-  return match[1]
-}
-
-function assertAllowedProject() {
-  const url = process.env.VITE_SUPABASE_URL
-  if (!url) throw new Error('VITE_SUPABASE_URL is not set — cannot run topic-homework-cycle E2E fixtures')
-  const ref = getProjectRef(url)
-  if (ref !== ALLOWED_PROJECT_REF) {
-    throw new Error(
-      `Refusing to run topic-homework-cycle E2E fixture lifecycle against project "${ref}" — ` +
-      `only "${ALLOWED_PROJECT_REF}" is allow-listed. If this is intentional, update ` +
-      `ALLOWED_PROJECT_REF in e2e/topic-homework-cycle.spec.ts.`,
-    )
-  }
-}
 
 let seedClient: SupabaseClient | null = null
 
 async function getSeedClient(): Promise<SupabaseClient> {
-  assertAllowedProject()
+  const { url, anonKey } = testBackend()
   if (seedClient) return seedClient
-
-  const url = process.env.VITE_SUPABASE_URL!
-  const anonKey = process.env.VITE_SUPABASE_ANON_KEY
-  if (!anonKey) throw new Error('VITE_SUPABASE_ANON_KEY is not set — cannot run topic-homework-cycle E2E fixtures')
 
   const c = createClient(url, anonKey)
   const { error } = await c.auth.signInWithPassword({ email: 'physics@demo.ru', password: 'demo123' })

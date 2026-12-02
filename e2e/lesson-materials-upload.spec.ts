@@ -1,3 +1,4 @@
+import { testBackend } from './testBackend'
 /**
  * Etap 5 security verification — real file upload/download/delete E2E for
  * lesson-materials (private bucket). Real clicks, real file input, real
@@ -127,7 +128,7 @@ test('real upload → student download → cross-access denied → teacher delet
   // the underlying object and DB row are provably deleted — see report).
   const objectPath = signedUrl!.split('/object/sign/')[1]?.split('?')[0]
   const freshSignSameSession = await request.post(
-    `https://kthfozyfruorwjhvvsbw.supabase.co/storage/v1/object/sign/${objectPath}`,
+    `${testBackend().url}/storage/v1/object/sign/${objectPath}`,
     { data: { expiresIn: 60 } },
   )
   expect(freshSignSameSession.status()).not.toBe(200)
