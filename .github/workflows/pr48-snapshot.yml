@@ -37,8 +37,10 @@ jobs:
           mkdir -p "$HOME/almiron-backups"
           backup=$(mktemp -d "$HOME/almiron-backups/pr48-XXXXXXXX")
           tar -czf "$backup/frontend.tar.gz" -C "$release" .
-          tar -df <(gzip -dc "$backup/frontend.tar.gz") -C "$release" .
-          config=(nginx.conf)
+          gzip -t "$backup/frontend.tar.gz"
+          (cd "$release" && tar -dzf "$backup/frontend.tar.gz")
+          test -s /etc/nginx/nginx.conf
+          config=()
           for dir in conf.d sites-available sites-enabled modules-enabled snippets; do
             if [ -d "/etc/nginx/$dir" ]; then config+=("$dir"); fi
           done
@@ -46,12 +48,15 @@ jobs:
             if [ -f "$file" ]; then config+=("$(basename "$file")"); fi
           done
           tar -czf "$backup/nginx.tar.gz" -C /etc/nginx "${config[@]}"
-          tar -df <(gzip -dc "$backup/nginx.tar.gz") -C /etc/nginx "${config[@]}"
+          gzip -t "$backup/nginx.tar.gz"
+          tar -tzf "$backup/nginx.tar.gz" nginx.conf > /dev/null
+          (cd /etc/nginx && tar -dzf "$backup/nginx.tar.gz")
           test "$release" = "$(realpath -e /srv/almiron/current)"
           printf '%s\n' "$release" > "$backup/active-release"
           cd "$backup"
           sha256sum frontend.tar.gz nginx.tar.gz > SHA256SUMS
           sha256sum -c SHA256SUMS
+          cat SHA256SUMS
           printf 'Verified snapshot at %s for %s\n' "$backup" "$release"
           SNAPSHOT
 
