@@ -38,7 +38,7 @@ describe('pdf.ts', () => {
   it('parsePdf: отказ без текста — исключение с причиной поставщика', async () => {
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: { message: 'no credits' } }), { status: 402 }))
     await expect(parsePdf({ apiKey: 'k', baseUrl: 'https://p.invalid', parseModel: 'm' }, { dataUrl: 'd', fileName: 'f', engine: 'mistral-ocr' }))
-      .rejects.toThrow('no credits')
+      .rejects.toThrow('HTTP 402')
   })
 
   it('base64 — без разворота большого массива в аргументы', () => {

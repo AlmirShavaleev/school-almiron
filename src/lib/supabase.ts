@@ -16,8 +16,13 @@ const CLOUD_FALLBACK = {
     'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imt0aGZvenlmcnVvcndqaHZ2c2J3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA5MjYzNjQsImV4cCI6MjA5NjUwMjM2NH0.P6SiNXfezXnKqyYWhHL-hUSMQDEtSTOP7A3Ev6tfeLY',
 }
 
-const supabaseUrl = CLOUD_FALLBACK.url
-const supabaseAnonKey = CLOUD_FALLBACK.anonKey
+// Test code must never inherit the deployed project's URL or credentials.
+const unitTest = import.meta.env.MODE === 'test'
+const browserTest = import.meta.env.MODE === 'e2e'
+const supabaseUrl = unitTest ? 'https://127.0.0.1:54321'
+  : browserTest ? import.meta.env.VITE_SUPABASE_URL : CLOUD_FALLBACK.url
+const supabaseAnonKey = unitTest ? 'local-test-key'
+  : browserTest ? import.meta.env.VITE_SUPABASE_ANON_KEY : CLOUD_FALLBACK.anonKey
 
 if (!supabaseUrl || !supabaseAnonKey) {
   console.warn('Supabase credentials not set. Using demo mode.')
@@ -30,7 +35,7 @@ export const supabase = createClient<Database>(
   // 15.11: RPC, которой нет в базе (PGRST202), 10 минут не зовём повторно;
   // одинаковые чтения — один запрос (readCoalesce.ts); одновременные чтения RPC —
   // одним rpc_batch (rpcBatch.ts).
-  { global: { fetch: timedFetch(skipMissingRpc(coalesceReads(batchRpc((input, init) => fetch(input, init))))) } },
+  { global: { fetch: skipMissingRpc(coalesceReads(batchRpc(timedFetch((input, init) => fetch(input, init))))) } },
 )
 
 export const SUPABASE_URL = supabaseUrl || 'https://placeholder.supabase.co'

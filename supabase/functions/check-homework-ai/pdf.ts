@@ -1,3 +1,4 @@
+import { ProviderError } from './provider.ts'
 // Рендер PDF в JPEG и разбор PDF в текст — вынесены из index.ts в §222b без
 // изменения поведения: ими же пользуется проверка второй части пробника
 // (supabase/functions/check-mock-exam-ai). Всё, что сказано в index.ts про
@@ -149,11 +150,14 @@ async function initPdfium(PDFiumLibrary: { init: (o?: Record<string, unknown>) =
  * приходят и в ветке ошибки инференса, поэтому даже отказ модели отдаёт текст.
  */
 export async function parsePdf(
-  ai: { apiKey: string; baseUrl: string; parseModel: string },
+  ai: { apiKey: string; baseUrl: string; parseModel: string; deadline?: AbortSignal },
   file: { dataUrl: string; fileName: string; engine: ParseEngine },
 ): Promise<{ text: string; pages: number }> {
+  const timeout = AbortSignal.timeout(25_000)
+  const signal = ai.deadline ? AbortSignal.any([ai.deadline, timeout]) : timeout
   const response = await fetch(`${ai.baseUrl}/chat/completions`, {
     method: 'POST',
+    signal,
     headers: {
       'Authorization': `Bearer ${ai.apiKey}`,
       'Content-Type': 'application/json',
@@ -178,6 +182,9 @@ export async function parsePdf(
   })
 
   const payload = await response.json().catch(() => null)
+  signal.throwIfAborted()
+  const status = response.ok ? Number(payload?.error?.code) : response.status
+  if ([402, 429, 500, 502, 503].includes(status)) throw new ProviderError(status)
   const parsed = extractAnnotationText(payload)
   if (parsed.text) return parsed
   if (!response.ok) {

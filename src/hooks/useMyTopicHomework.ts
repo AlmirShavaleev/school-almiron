@@ -37,13 +37,22 @@ export async function loadAutocheck(topicIds: string[], profileId: string | null
     type Res = PromiseLike<{ data: unknown[] | null; error: unknown }>
     type Q = Res & { in: (c: string, v: string[]) => Q; eq: (c: string, v: unknown) => Q; limit: (n: number) => Q }
     const db = supabase as unknown as { from: (t: string) => { select: (c: string) => Q } }
-    const hwRes = await db.from('topic_homework').select('id, topic_id').in('topic_id', topicIds).eq('autocheck', true)
-    if (hwRes.error) return empty
-    const hwRows = (hwRes.data ?? []) as Array<{ id: string; topic_id: string }>
+    type TopicRow = { id: string; topic_id: string }
+    async function readTopics(ids: string[], query: (batch: string[]) => Q): Promise<TopicRow[]> {
+      const unique = [...new Set(ids)]
+      const rows: TopicRow[] = []
+      for (let i = 0; i < unique.length; i += 80) {
+        const { data, error } = await query(unique.slice(i, i + 80))
+        if (error || (data?.length ?? 0) >= AUTOCHECK_ANSWERS_ROW_CAP) throw new Error('Incomplete topic data')
+        rows.push(...(data ?? []) as TopicRow[])
+      }
+      return rows
+    }
+    const hwRows = await readTopics(topicIds, ids =>
+      db.from('topic_homework').select('id, topic_id').in('topic_id', ids).eq('autocheck', true))
     if (hwRows.length === 0) return empty
-    const acTopics = [...new Set(hwRows.map(h => h.topic_id))]
-    const tasksRes = await db.from('topic_autocheck_tasks').select('id, topic_id').in('topic_id', acTopics)
-    const tasks = (tasksRes.error ? [] : tasksRes.data ?? []) as Array<{ id: string; topic_id: string }>
+    const tasks = await readTopics(hwRows.map(row => row.topic_id), ids =>
+      db.from('topic_autocheck_tasks').select('id, topic_id').in('topic_id', ids))
     if (tasks.length === 0) return { hw: new Set(hwRows.map(h => h.id)), progress: autocheckLeft(tasks, []) }
     const ansRes = await db.from('topic_autocheck_answers').select('task_id, is_correct').eq('profile_id', profileId).limit(AUTOCHECK_ANSWERS_ROW_CAP)
     if (ansRes.error) return empty

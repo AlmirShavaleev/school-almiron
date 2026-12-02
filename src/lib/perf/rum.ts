@@ -10,12 +10,14 @@
  *           ЛК_СРОЧНО_урок_перезагрузка_НЕ_исправлено.md) ещё диагностика —
  *           `type <navigate|reload|back_forward|prerender> <путь>` (как открыли
  *           страницу), `reload <причина> <путь>` (перед программной перезагрузкой),
- *           `error <сообщение>` (window.onerror / unhandledrejection). Отдельного
- *           kind нет: в базе ограничение route|api|nav, а выкатить нужно сегодня.
- * Профиль и роль добавляет сервер (`perf_ingest`, auth.uid()). Отправка
+ *           а также ошибки загрузки без текста исключения и личных данных.
+ * Для обычных замеров профиль и роль добавляет сервер (`perf_ingest`). Отправка
  * пачкой раз в 30 с и при уходе со страницы; любые ошибки — молча: RUM не
  * должен мешать ученику.
  */
+
+import { BUILD_ID } from '@/lib/buildVersion'
+import { classifyChunkFailure, safeAssetResource } from '@/lib/lazyPage'
 
 export type PerfKind = 'route' | 'api' | 'nav'
 export interface PerfEvent {
@@ -24,12 +26,17 @@ export interface PerfEvent {
   ms: number
   s?: number
   d: 'mobile' | 'desktop'
+  build_id?: string
+  resource_url?: string
+  error_type?: 'chunk_js' | 'chunk_css' | 'runtime'
+  client_ms?: number
+  tab_id?: string
 }
 
 const MAX_QUEUE = 1000
 const BATCH = 200
 const QUIET_MS = 300
-const ROUTE_CAP_MS = 60_000
+const STORAGE_CEILING_MS = 600_000
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
 
@@ -46,7 +53,8 @@ export function fileExtLabel(url: string): string {
 
 /** Путь вкладки без id: uuid и числа → `:id`, хвостовой «/» убран. */
 export function routeLabel(pathname: string): string {
-  const p = pathname
+  const p = pathname.split(/[?#]/, 1)[0]
+    .replace(/^\/(join|jt)\/[^/]+(?:\/.*)?$/, '/$1/:id')
     .replace(UUID_RE, ':id')
     .split('/')
     .map((seg) => (/^\d+$/.test(seg) ? ':id' : seg))
@@ -101,15 +109,37 @@ export function queueSize(): number {
 
 // ── запросы к Supabase и «вкладка готова» ──────────────────────────────────
 
-let inflight = 0
 let routeStart: number | null = null
 let routeLabelNow = ''
 let lastEnd = 0
-let quietTimer: ReturnType<typeof setTimeout> | null = null
+let inflight = 0
 let sawRequest = false
+let routeGeneration = 0
+let visibilityGeneration = 0
+let quietTimer: ReturnType<typeof setTimeout> | null = null
 
 function now(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+function observable() {
+  return document.visibilityState !== 'hidden' && navigator.onLine !== false
+}
+
+export function timingStart() {
+  return { at: now(), generation: visibilityGeneration, visible: observable() }
+}
+
+function recordDuration(kind: PerfKind, label: string, duration: number, status?: number) {
+  if (Math.round(duration) > 0 && duration < STORAGE_CEILING_MS) record(kind, label, duration, status)
+}
+
+function interruptTiming() {
+  visibilityGeneration++
+  routeGeneration++
+  routeStart = null
+  inflight = 0
+  if (quietTimer) clearTimeout(quietTimer)
 }
 
 function scheduleRouteDone() {
@@ -118,54 +148,69 @@ function scheduleRouteDone() {
   quietTimer = setTimeout(() => {
     quietTimer = null
     if (routeStart == null || inflight > 0) return
-    const end = sawRequest ? lastEnd : now()
-    record('route', routeLabelNow, Math.min(end - routeStart, ROUTE_CAP_MS))
+    if (observable()) recordDuration('route', routeLabelNow, (sawRequest ? lastEnd : now()) - routeStart)
     routeStart = null
   }, QUIET_MS)
 }
 
-/** Смена маршрута: начать отсчёт «сколько ждём вкладку». */
 export function routeChanged(pathname: string): void {
-  routeStart = now()
+  routeGeneration++
+  inflight = 0
+  routeStart = observable() ? now() : null
   routeLabelNow = routeLabel(pathname)
   sawRequest = false
   scheduleRouteDone()
   markAlive()
 }
 
-/** Обёртка над fetch клиента Supabase: меряет, ничего не меняет в запросе. */
+export function noteScreenReady(screen: 'home' | 'course' | 'lesson', start: ReturnType<typeof timingStart>): void {
+  if (start.visible && observable() && start.generation === visibilityGeneration)
+    recordDuration('nav', `ready ${screen}`, now() - start.at)
+}
+
 export function timedFetch(base: typeof fetch): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const method = init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET')
     const label = apiLabel(url, method)
     if (!label) return base(input, init)
-    const t0 = now()
-    inflight += 1
+    const start = timingStart()
+    const generation = routeGeneration
+    inflight++
     if (routeStart != null) sawRequest = true
-    let status: number | undefined
+    let status = 0
+    let aborted = false
     try {
       const res = await base(input, init)
       status = res.status
       return res
-    } catch (e) {
-      status = 0
-      throw e
+    } catch (err) {
+      aborted = (err as { name?: string } | null)?.name === 'AbortError'
+      throw err
     } finally {
-      const t1 = now()
-      inflight = Math.max(0, inflight - 1)
-      lastEnd = t1
-      record('api', label, t1 - t0, status)
-      if (inflight === 0) scheduleRouteDone()
+      const end = now()
+      if (start.visible && observable() && start.generation === visibilityGeneration && !aborted)
+        record('api', label, end - start.at, status)
+      if (generation === routeGeneration) {
+        inflight--
+        lastEnd = end
+        if (aborted || !status) routeStart = null
+        if (inflight === 0) scheduleRouteDone()
+      }
     }
   }
 }
 
 // ── диагностика перезагрузок и ошибок (21.10) ────────────────────────────────
 
-const PENDING_KEY = 'rum:pending'
+const PENDING_KEY = 'rum:pending:v2'
+const DIAGNOSTICS_KEY = 'rum:diagnostics'
+const TAB_KEY = 'rum:tab'
 const MAX_ERRORS = 20
-let errorsThisPage = 0
+const errorsThisPage = new Set<string>()
+let tabId: string | undefined
+let diagnostics: PerfEvent[] | undefined
+let diagnosticsInFlight = false
 let activeTransport: RumTransport | null = null
 
 function keepPending(events: PerfEvent[]): void {
@@ -200,14 +245,43 @@ function noteUrgent(label: string, ms: number = 0): void {
 
 /** Отправить отложенные важные события, если есть вход. */
 function sendPending(): void {
+  if (!activeTransport?.signedIn()) return
   try {
-    if (!activeTransport?.signedIn()) return
     const raw = localStorage.getItem(PENDING_KEY)
     const list = raw ? JSON.parse(raw) : []
-    if (!Array.isArray(list) || list.length === 0) return
     localStorage.removeItem(PENDING_KEY)
-    activeTransport.sendOnExit(list.slice(-50))
+    if (Array.isArray(list) && list.length) activeTransport.sendOnExit(list.slice(-50))
   } catch { /* RUM молчит */ }
+  sendDiagnostics()
+}
+
+function readDiagnostics(): PerfEvent[] {
+  if (!diagnostics) {
+    diagnostics = []
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(DIAGNOSTICS_KEY) ?? '[]')
+      if (Array.isArray(saved)) diagnostics = saved.slice(-MAX_ERRORS)
+    } catch { /* Storage can be unavailable. */ }
+  }
+  return diagnostics
+}
+
+function persistDiagnostics() {
+  try { sessionStorage.setItem(DIAGNOSTICS_KEY, JSON.stringify(readDiagnostics())) } catch { /* best effort */ }
+}
+
+function sendDiagnostics() {
+  if (!activeTransport?.signedIn() || diagnosticsInFlight || !navigator.onLine) return
+  const batch = readDiagnostics().slice()
+  if (!batch.length) return
+  diagnosticsInFlight = true
+  try {
+    void Promise.resolve(activeTransport.sendOnExit(batch)).then(sent => {
+      if (sent === false) return
+      diagnostics = readDiagnostics().filter(event => !batch.includes(event))
+      persistDiagnostics()
+    }).catch(() => {}).finally(() => { diagnosticsInFlight = false })
+  } catch { diagnosticsInFlight = false }
 }
 
 /** Перед любой программной перезагрузкой: причина — важным событием. */
@@ -266,7 +340,8 @@ function checkCrash(): void {
   if (crashChecked) return
   crashChecked = true
   try {
-    const prev = sessionStorage.getItem(ALIVE_KEY)
+    const previousPath = sessionStorage.getItem(ALIVE_KEY)
+    const prev = previousPath ? routeLabel(previousPath) : null
     const hidden = readHidden()
     sessionStorage.removeItem(HIDDEN_KEY)
     // Важным событием: вкладка, которую убили раз, часто убивают и второй —
@@ -326,13 +401,54 @@ function markAlive(): void {
   try { if (sessionStorage.getItem(ALIVE_KEY)) sessionStorage.setItem(ALIVE_KEY, routeLabel(location.pathname)) } catch { /* RUM молчит */ }
 }
 
-/** Ошибка страницы — коротко, без стека; не больше 20 на загрузку. */
-export function noteError(message: unknown): void {
-  if (errorsThisPage >= MAX_ERRORS) return
-  errorsThisPage++
-  const text = (message instanceof Error ? `${message.name}: ${message.message}` : String(message ?? 'unknown'))
-    .replace(UUID_RE, ':id').replace(/\s+/g, ' ').trim()
-  record('nav', `error ${text}`.slice(0, 120), 0)
+function diagnosticTabId(): string | undefined {
+  if (tabId) return tabId
+  try { tabId = sessionStorage.getItem(TAB_KEY) ?? undefined } catch { /* best effort */ }
+  if (!tabId) {
+    tabId = globalThis.crypto?.randomUUID?.()
+    try { if (tabId) sessionStorage.setItem(TAB_KEY, tabId) } catch { /* this document still has an ID */ }
+  }
+  return tabId
+}
+
+/** Collect a same-origin failed dependency when the browser exposes its HTTP status. */
+function failedAsset(resource: string | null) {
+  const entries = performance.getEntriesByType?.('resource') ?? []
+  const failed = new Map<string, { status: number; ms: number }>()
+  for (const raw of entries) {
+    const entry = raw as PerformanceResourceTiming & { responseStatus?: number }
+    if (!entry.responseStatus || entry.responseStatus < 400 || now() - entry.responseEnd > 3_000) continue
+    const path = safeAssetResource(entry.name)
+    if (path) failed.set(path, { status: entry.responseStatus, ms: Math.round(entry.duration) })
+  }
+  const selected = resource && failed.has(resource) ? resource
+    : failed.size === 1 ? failed.keys().next().value as string : resource
+  return { resource: selected, result: selected ? failed.get(selected) : undefined }
+}
+
+export function noteError(error: unknown): void {
+  try {
+    const failure = classifyChunkFailure(error)
+    if (!sampled && !failure) return
+    const asset = failure ? failedAsset(failure.resource) : null
+    const resource = asset?.resource
+    const type = resource ? (resource.endsWith('.css') ? 'chunk_css' : 'chunk_js') : failure?.type ?? 'runtime'
+    const key = `${type}:${resource ?? ''}`
+    if (errorsThisPage.size >= MAX_ERRORS || errorsThisPage.has(key)) return
+    errorsThisPage.add(key)
+    const id = diagnosticTabId()
+    if (!id) return
+    const list = readDiagnostics()
+    list.push({
+      k: 'nav', l: failure ? 'error asset' : 'error runtime', d: device,
+      ms: asset?.result?.ms ?? 0, s: asset?.result?.status,
+      build_id: BUILD_ID, resource_url: resource ?? undefined,
+      error_type: type, client_ms: Date.now(), tab_id: id,
+    })
+    if (list.length > MAX_ERRORS) list.shift()
+    persistDiagnostics()
+    sendDiagnostics()
+  } catch { /* RUM must leave recovery available. */ }
 }
 
 // ── отправка ───────────────────────────────────────────────────────────────
@@ -341,7 +457,7 @@ export interface RumTransport {
   /** Обычная отправка (RPC perf_ingest). Ошибки глотаются вызывающим. */
   send: (events: PerfEvent[]) => Promise<unknown>
   /** При уходе со страницы: keepalive-запрос (переживает закрытие вкладки). */
-  sendOnExit: (events: PerfEvent[]) => void
+  sendOnExit: (events: PerfEvent[]) => void | Promise<boolean>
   /** Есть ли вход: без него не шлём (сервер всё равно вернёт 0). */
   signedIn: () => boolean
 }
@@ -372,8 +488,11 @@ export function startRum(
   // вкладку, которую убили раз, часто убивают и второй.
   const onError = (e: ErrorEvent) => noteError(e.error ?? e.message)
   const onRejection = (e: PromiseRejectionEvent) => noteError(e.reason)
+  const onPreloadError = (event: Event) => noteError((event as Event & { payload?: unknown }).payload)
   window.addEventListener('error', onError)
   window.addEventListener('unhandledrejection', onRejection)
+  window.addEventListener('vite:preloadError', onPreloadError)
+  window.addEventListener('online', sendPending)
 
   const flush = () => {
     sendPending()
@@ -394,12 +513,13 @@ export function startRum(
   }
   const onVisibility = () => {
     if (document.visibilityState !== 'hidden') { markVisible(); return }
+    interruptTiming()
     markHidden()
     noteNav('hide')
     // Частые уходы в фон копят события до обычной пачки, а не шлют каждый раз.
     if (Date.now() - lastSentAt >= minHideGap) flushOnExit()
   }
-  const onPageHide = () => { markClosed(); flushOnExit() }
+  const onPageHide = () => { interruptTiming(); markClosed(); flushOnExit() }
   // Вернулись из bfcache — страница та же и живая: отметку ставим заново.
   const onPageShow = (e: PageTransitionEvent) => { if (e.persisted) markOpen() }
   checkCrash()
@@ -410,6 +530,7 @@ export function startRum(
   const pendingTimers = [1500, 5000].map(ms => setTimeout(sendPending, ms))
   recordNavigationTiming()
   document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('offline', interruptTiming)
   window.addEventListener('pagehide', onPageHide)
   window.addEventListener('pageshow', onPageShow)
 
@@ -417,10 +538,13 @@ export function startRum(
     clearInterval(timer)
     pendingTimers.forEach(clearTimeout)
     document.removeEventListener('visibilitychange', onVisibility)
+    window.removeEventListener('offline', interruptTiming)
     window.removeEventListener('pagehide', onPageHide)
     window.removeEventListener('pageshow', onPageShow)
     window.removeEventListener('error', onError)
     window.removeEventListener('unhandledrejection', onRejection)
+    window.removeEventListener('vite:preloadError', onPreloadError)
+    window.removeEventListener('online', sendPending)
     activeTransport = null
     started = false
   }
@@ -480,7 +604,10 @@ export function recordNavigationTiming(): void {
 /** Только для тестов: сбросить состояние модуля. */
 export function __resetRumForTests(): void {
   queue.length = 0
-  errorsThisPage = 0
+  errorsThisPage.clear()
+  diagnostics = undefined
+  diagnosticsInFlight = false
+  tabId = undefined
   activeTransport = null
   inflight = 0
   routeStart = null
@@ -493,5 +620,7 @@ export function __resetRumForTests(): void {
   crashChecked = false
   navigationTimingRecorded = false
   urgentSeen.clear()
-  try { sessionStorage.removeItem(ALIVE_KEY); sessionStorage.removeItem(HIDDEN_KEY) } catch { /* нет хранилища */ }
+  try {
+    for (const key of [ALIVE_KEY, HIDDEN_KEY, DIAGNOSTICS_KEY, TAB_KEY]) sessionStorage.removeItem(key)
+  } catch { /* нет хранилища */ }
 }

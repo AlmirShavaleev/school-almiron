@@ -67,6 +67,9 @@ type Result = { data: unknown; error: { message: string } | null }
 function resultOf(call: DbCall): Result {
   const first = call.ops[0]?.[0]
   if (first === 'insert' || first === 'update' || first === 'upsert' || first === 'delete') {
+    if (first === 'update' && call.ops.some(op => op[0] === 'maybeSingle')) {
+      return { data: state.tables.claimLost ? null : { id: 'claimed' }, error: state.writeErrors[call.target] ?? null }
+    }
     // insert(...).select().single() — вставленная строка из tables['<таблица>#inserted'].
     const returning = call.ops.some(op => op[0] === 'single') ? (state.tables[`${call.target}#inserted`] ?? null) : null
     return { data: returning, error: state.writeErrors[call.target] ?? null }

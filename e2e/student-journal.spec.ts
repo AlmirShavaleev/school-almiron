@@ -5,12 +5,9 @@
  */
 import { test, expect, chromium, type Page, type BrowserContext } from '@playwright/test'
 import { createClient } from '@supabase/supabase-js'
-import fs from 'fs'
-import path from 'path'
+import { testBackend } from './testBackend'
 
-const SUPABASE_URL = 'https://kthfozyfruorwjhvvsbw.supabase.co'
-const ANON_KEY = fs.readFileSync(path.resolve('.env'), 'utf8')
-  .match(/VITE_SUPABASE_ANON_KEY=(.+)/)![1].trim()
+const { url: SUPABASE_URL, anonKey: ANON_KEY } = testBackend()
 
 const GROUP_ID     = 'f1000002-0000-0000-0000-000000000000' // ЕГЭ Физика 11Б
 const TEACHER_ROW  = 'c1000001-0000-0000-0000-000000000000' // teachers.id

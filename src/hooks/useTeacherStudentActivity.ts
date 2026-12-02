@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { supabase } from '@/lib/supabase'
-import { PRESENCE_POLL_MS } from '@/lib/schoolPresence'
 import { useAuthStore } from '@/store/authStore'
+
+const TEACHER_PRESENCE_POLL_MS = 30_000
 
 interface Student {
   student_id: string
@@ -51,7 +52,7 @@ function useActivityRows<T>(
     staleTime: poll ?? 30_000,
     refetchInterval: poll,
     refetchIntervalInBackground: false,
-    refetchOnWindowFocus: poll ? 'always' : true,
+    refetchOnWindowFocus: true,
     retry: false,
   })
 
@@ -64,7 +65,7 @@ function useActivityRows<T>(
 }
 
 export function useTeacherPresence(courseIds: string[] | null) {
-  const { rows, ...state } = useActivityRows<Student>('teacher_presence_online', courseIds, { poll: PRESENCE_POLL_MS })
+  const { rows, ...state } = useActivityRows<Student>('teacher_presence_online', courseIds, { poll: TEACHER_PRESENCE_POLL_MS })
   return { students: rows, ...state }
 }
 

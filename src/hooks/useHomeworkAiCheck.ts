@@ -21,6 +21,7 @@ export function useHomeworkAiCheck(attemptId: string | null) {
   const [loading, setLoading] = useState(false)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const lastJobId = job?.id ?? null
 
   const load = useCallback(async (id: string) => {
     // Последний прогон, а не все: перепроверок может быть несколько, но
@@ -78,6 +79,12 @@ export function useHomeworkAiCheck(attemptId: string | null) {
     return () => { cancelled = true }
   }, [attemptId, load])
 
+  useEffect(() => {
+    if (!attemptId || !isRunning(job)) return
+    const timer = setTimeout(() => { void load(attemptId).catch(() => setError('Не удалось обновить статус проверки')) }, 5000)
+    return () => clearTimeout(timer)
+  }, [attemptId, job, load])
+
   /**
    * Запускает проверку и дожидается результата.
    *
@@ -92,7 +99,7 @@ export function useHomeworkAiCheck(attemptId: string | null) {
     setError(null)
     try {
       const { data, error: fnErr } = await supabase.functions.invoke('check-homework-ai', {
-        body: { attempt_id: attemptId },
+        body: { attempt_id: attemptId, previous_job_id: lastJobId },
       })
       // Edge Function отдаёт осмысленный текст ошибки телом ответа, а
       // supabase-js кладёт в fnErr только «non-2xx». Достаём тело.
@@ -114,7 +121,7 @@ export function useHomeworkAiCheck(attemptId: string | null) {
     } finally {
       setRunning(false)
     }
-  }, [attemptId, running, load])
+  }, [attemptId, running, load, lastJobId])
 
   const markAccepted = useCallback(async (jobId: string) => {
     const { error: err } = await supabase.rpc('topic_homework_ai_mark_accepted', { p_job_id: jobId })

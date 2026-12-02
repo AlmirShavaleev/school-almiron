@@ -1,5 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 import path from 'path'
+import { testBackend } from './e2e/testBackend'
+
+const backend = testBackend()
 
 export const AUTH_FILE = path.resolve('test-results/auth.json')
 
@@ -19,9 +22,10 @@ export default defineConfig({
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
   ],
   webServer: {
-    command: 'npm run dev',
+    command: 'npm run dev -- --mode e2e --strictPort',
+    env: { VITE_SUPABASE_URL: backend.url, VITE_SUPABASE_ANON_KEY: backend.anonKey },
     url: 'http://localhost:5173',
-    reuseExistingServer: true,
+    reuseExistingServer: false,
     timeout: 30_000,
   },
 })

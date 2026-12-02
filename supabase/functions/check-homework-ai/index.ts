@@ -82,6 +82,7 @@ import {
   type BenchmarkOutcome,
 } from './benchmark.ts'
 // Рендер PDF в JPEG, разбор PDF в текст и base64 — общие с проверкой пробника (§222b, check-mock-exam-ai).
+import { ProviderError, homeworkTokenLimit, type HomeworkVolume } from './provider.ts'
 import { base64, parsePdf, renderPdfPages } from './pdf.ts'
 
 const ATTEMPTS_BUCKET = 'topic-homework-attempts'
@@ -213,16 +214,22 @@ Deno.serve(async (req) => {
       const asUser = createClient(url, anonKey, {
         global: { headers: { Authorization: authHeader } },
       })
-      const { data: newJobId, error: rpcError } = await asUser.rpc('topic_homework_ai_request_check', {
+      if (!('previous_job_id' in body)) {
+        return fail(409, 'Обновите страницу перед запуском ИИ-проверки.')
+      }
+      const { data: newJobId, error: rpcError } = await asUser.rpc('topic_homework_ai_request_once', {
         p_attempt_id: attemptId,
+        p_previous_job_id: body.previous_job_id,
       })
       if (rpcError) return fail(403, rpcError.message)
       jobId = String(newJobId)
     }
 
-    await admin.from('topic_homework_ai_jobs')
+    const { data: claimed, error: claimError } = await admin.from('topic_homework_ai_jobs')
       .update({ status: 'processing', started_at: new Date().toISOString() })
-      .eq('id', jobId)
+      .eq('id', jobId).eq('attempt_id', attemptId).eq('status', 'pending').select('id').maybeSingle()
+    if (claimError) return fail(503, 'Не удалось подтвердить запуск проверки. Обновите состояние работы.')
+    if (!claimed) return json({ job_id: jobId, reused: true })
 
     // Ключ проверяем ПОСЛЕ создания задачи: так преподаватель увидит причину в
     // панели, а не молчаливый отказ на кнопке.
@@ -230,11 +237,22 @@ Deno.serve(async (req) => {
     if (!apiKey) throw new Error('Переменная AI_API_KEY не настроена в проекте')
     const model = modelOverride ?? (Deno.env.get('AI_MODEL') || DEFAULT_MODEL)
     const baseUrl = (Deno.env.get('AI_BASE_URL') || DEFAULT_BASE_URL).replace(/\/+$/, '')
+    let needsFullBudget = false
+    if (body.previous_job_id) {
+      const { data: previous } = await admin.from('topic_homework_ai_jobs')
+        .select('last_error').eq('id', body.previous_job_id).eq('attempt_id', attemptId)
+        .eq('status', 'failed').maybeSingle()
+      needsFullBudget = previous?.last_error?.startsWith('Ответ модели достиг лимита.') === true
+    }
 
     // Шаги 2–5 — общие с замером §247 (`runCheck`): эталон, условие,
     // критерии, страницы, промпт, модель, таблица и фильтр находок.
     const check = await runCheck(admin, attemptId, { apiKey, baseUrl, model }, {
-      requestBody: messages => chatRequestBody(model, messages),
+      requestBody: (messages, volume) => {
+        const body = chatRequestBody(model, messages)
+        return needsFullBudget ? body : { ...body, max_tokens: homeworkTokenLimit(Number(body.max_tokens), volume) }
+      },
+      timeoutMs: 90_000,
       logTag: { model, jobId },
     })
     const { reference, worksheet, skipped, filtered, tasks, droppedFindings, readable, suggestedScore, confidence, criteriaGrade } = check
@@ -320,21 +338,23 @@ Deno.serve(async (req) => {
       completed_at: new Date().toISOString(),
       input_tokens: numberOrNull(usage.prompt_tokens),
       output_tokens: numberOrNull(usage.completion_tokens),
-    }).eq('id', jobId)
+    }).eq('id', jobId).eq('status', 'processing')
     // Раньше результат этой записи не проверялся: при неизвестном столбце
     // (миграция не применена до деплоя) задача молча зависала в processing.
     if (doneError) throw new Error(`Не удалось сохранить результат проверки: ${doneError.message}`)
 
     return json({ job_id: jobId, findings: rows.length })
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
+    const message = typeof err === 'object' && err !== null && 'name' in err && ['TimeoutError', 'AbortError'].includes(String(err.name))
+      ? new ProviderError(408).message : err instanceof Error ? err.message : String(err)
     if (jobId) {
       await admin.from('topic_homework_ai_jobs').update({
         status: 'failed',
         last_error: message.slice(0, 1000),
         completed_at: new Date().toISOString(),
-      }).eq('id', jobId)
+      }).eq('id', jobId).eq('status', 'processing')
     }
+    if (err instanceof ProviderError) return json({ error: message, job_id: jobId, provider_status: err.status })
     return fail(200, message, jobId)
   }
 })
@@ -396,13 +416,14 @@ async function runCheck(
   attemptId: string,
   ai: { apiKey: string; baseUrl: string; model: string },
   opts: {
-    requestBody: (messages: unknown[]) => Record<string, unknown>
+    requestBody: (messages: unknown[], volume: HomeworkVolume) => Record<string, unknown>
     logTag: Record<string, unknown>
     probe?: CheckProbe
     timeoutMs?: number
   },
 ): Promise<CheckResult> {
   const { apiKey, baseUrl, model } = ai
+  const deadline = AbortSignal.timeout(180_000)
   const probe = opts.probe
 
   // Шаг 2. Условие задания и решение из материалов темы — контекст для модели.
@@ -428,8 +449,9 @@ async function runCheck(
   // не нужна (требование владельца 16.08).
   let reference: ReferenceResult
   try {
-    reference = await loadMaterialText(admin, topicId, { apiKey, baseUrl }, SOLUTION_SPEC)
+    reference = await loadMaterialText(admin, topicId, { apiKey, baseUrl, deadline }, SOLUTION_SPEC)
   } catch (err) {
+    if (err instanceof ProviderError) throw err
     reference = {
       text: '', truncated: false, state: 'failed', engine: null, cached: false,
       error: `Эталон не получен: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300),
@@ -444,8 +466,9 @@ async function runCheck(
   // кэш по материалу, провал — «проверим без условия», а не падение.
   let worksheet: ReferenceResult
   try {
-    worksheet = await loadMaterialText(admin, topicId, { apiKey, baseUrl }, WORKSHEET_SPEC)
+    worksheet = await loadMaterialText(admin, topicId, { apiKey, baseUrl, deadline }, WORKSHEET_SPEC)
   } catch (err) {
+    if (err instanceof ProviderError) throw err
     worksheet = {
       text: '', truncated: false, state: 'failed', engine: null, cached: false,
       error: `Условие не получено: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300),
@@ -458,8 +481,9 @@ async function runCheck(
   // рубрики нет: 'missing', блока в промпте нет.
   let criteria: ReferenceResult
   try {
-    criteria = await loadMaterialText(admin, topicId, { apiKey, baseUrl }, CRITERIA_SPEC)
+    criteria = await loadMaterialText(admin, topicId, { apiKey, baseUrl, deadline }, CRITERIA_SPEC)
   } catch (err) {
+    if (err instanceof ProviderError) throw err
     criteria = {
       text: '', truncated: false, state: 'failed', engine: null, cached: false,
       error: `Критерии не получены: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300),
@@ -539,9 +563,10 @@ async function runCheck(
     photoNumbers: checkedPhotoNumbers,
   })
 
-  // Тело — `chatRequestBody` (бой; max_tokens по модели, у Gemini 16000) или
+  // Для проверки учитываем объём работы, для замера сохраняем заданный потолок.
   // `benchmarkRequestBody` (замер §247); сообщения у обоих одни и те же.
   const modelStartedAt = Date.now()
+  const signal = AbortSignal.any([deadline, AbortSignal.timeout(opts.timeoutMs ?? 90_000)])
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -550,14 +575,25 @@ async function runCheck(
       'HTTP-Referer': 'https://alminion.ru',
       'X-Title': 'School Almiron',
     },
-    body: JSON.stringify(opts.requestBody([{ role: 'user', content: [{ type: 'text', text: prompt }, ...content] }])),
-    ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),
+    body: JSON.stringify(opts.requestBody([{ role: 'user', content: [{ type: 'text', text: prompt }, ...content] }], {
+      pages: sent.length, numberedTasks: checkedPhotoNumbers.length, criteria: withPoints,
+      materialChars: worksheet.text.length + solutionText.length + criteria.text.length,
+    })),
+    signal,
   })
 
   const payload = await response.json().catch(() => null)
+  signal.throwIfAborted()
   if (probe) {
     probe.payload = payload
     probe.modelMs = Date.now() - modelStartedAt
+  }
+  const providerFailure = payload?.error ?? payload?.choices?.[0]?.error
+  if (!probe && (!response.ok || providerFailure)) {
+    throw new ProviderError(response.ok ? Number(providerFailure?.code) || 502 : response.status)
+  }
+  if (!probe && payload?.choices?.[0]?.finish_reason === 'length') {
+    throw new Error('Ответ модели достиг лимита. Результат не сохранён. Проверьте работу вручную или пересмотрите лимит перед повтором.')
   }
   if (!response.ok) {
     const detail = payload?.error?.message ?? `HTTP ${response.status}`
@@ -1051,7 +1087,7 @@ const CRITERIA_SPEC: MaterialSpec = {
 async function loadMaterialText(
   admin: ReturnType<typeof createClient>,
   topicId: string | null,
-  ai: { apiKey: string; baseUrl: string },
+  ai: { apiKey: string; baseUrl: string; deadline: AbortSignal },
   spec: MaterialSpec,
 ): Promise<ReferenceResult> {
   if (!topicId) return NO_REFERENCE('missing')
@@ -1150,6 +1186,8 @@ async function loadMaterialText(
       // «Мало» без числа неотличимо от «пусто» — даём символы и страницы.
       reasons.push(tooLittleTextReason(engine, parsed.text, parsed.pages))
     } catch (err) {
+      if (err instanceof ProviderError) throw err
+      if (err instanceof Error && ['AbortError', 'TimeoutError'].includes(err.name)) throw new ProviderError(408)
       reasons.push(`движок ${engine}: ${err instanceof Error ? err.message : String(err)}`)
     }
     engine = nextEngine(engine)

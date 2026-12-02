@@ -46,6 +46,15 @@ beforeEach(() => {
 })
 
 describe('loadAutocheck — ответы одним запросом', () => {
+  it('limits the size of every topic filter on large courses', async () => {
+    tables.topic_homework.data = []
+    const ids = Array.from({ length: 897 }, (_, i) => String(i))
+    await loadAutocheck([...ids, ids[0]], 'me')
+    const batches = calls.map(call => call.filters[0][2] as string[])
+    expect(batches.flat()).toEqual(ids)
+    expect(Math.max(...batches.map(batch => batch.length))).toBeLessThanOrEqual(80)
+  })
+
   it('900 задач — ровно один запрос ответов, по profile_id, без списка id задач', async () => {
     const r = await loadAutocheck(['topic-a', 'topic-b'], 'me')
     const ans = calls.filter(c => c.table === 'topic_autocheck_answers')

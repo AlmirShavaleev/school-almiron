@@ -18,7 +18,15 @@ beforeAll(async () => {
     create table students(id uuid primary key,profile_id uuid);
     create function auth_student_id() returns uuid language sql stable security definer set search_path=public,pg_temp as $$
       select id from students where profile_id=auth.uid() $$;
-    create table topics(id uuid primary key,kind text);
+    create table topics(id uuid primary key,kind text,source_topic_id uuid,autocheck_solutions_after_finish boolean);
+    create table closed_autocheck(topic_id uuid, profile_id uuid);
+    create function topic_autocheck_solutions_unlocked(p_topic_id uuid)
+      returns boolean language sql stable security definer set search_path=public,pg_temp as $$
+      select auth.uid() is not null and (
+        not exists (select 1 from topics t left join topics src on src.id=t.source_topic_id
+          where t.id=p_topic_id and (t.autocheck_solutions_after_finish or src.autocheck_solutions_after_finish))
+        or exists (select 1 from closed_autocheck where topic_id=p_topic_id and profile_id=auth.uid())
+      ) $$;
     create table candidate_access(student_id uuid,topic_id uuid);
     create function student_candidate_topics() returns setof uuid language sql stable security definer set search_path=public,pg_temp as $$
       select c.topic_id from candidate_access c where c.student_id=auth_student_id() $$;
@@ -47,6 +55,15 @@ beforeAll(async () => {
       personal_windows,student_subscriptions,subscription_payments from authenticated;
   `)
   await db.exec(fixture('materialVisibilityGateHelpers.sql'))
+  await db.exec(`
+    create function student_tmi_solutions_live_reference()
+      returns uuid[] language sql stable security definer set search_path=public,pg_temp as $$
+      select coalesce(array_agg(c.topic_id), '{}'::uuid[])
+      from student_candidate_topics() c(topic_id)
+      where public.topic_autocheck_solutions_unlocked(c.topic_id)
+        and public.topic_solution_unlocked(c.topic_id)
+      $$;
+  `)
   const old = fixture('materialVisibilityBeforeOptimization.sql')
   await db.exec(old.replaceAll('public.student_tmi_solution_topics()', 'public.student_tmi_solution_topics_before()')
     .replaceAll('public.student_tmi_condition_topics()', 'public.student_tmi_condition_topics_before()')
@@ -58,16 +75,17 @@ beforeAll(async () => {
   const migration = staged ? path.resolve(root, staged) : path.join(root, 'supabase/migrations',
     readdirSync(path.join(root, 'supabase/migrations')).find(f => /^\d+_optimize_material_visibility_and_subscription_reads\.sql$/.test(f))!)
   await db.exec(readFileSync(migration, 'utf8'))
+  await db.exec(readFileSync(path.join(root, 'supabase/migrations/20261130120000_reduce_material_solution_gate_work.sql'), 'utf8'))
 }, 60_000)
 afterAll(async () => { await db?.close() })
 
 async function reset() {
-  await db.exec(`reset role; truncate students,topics,candidate_access,app_feature_flags,topic_homework,topic_homework_attempts,
+  await db.exec(`reset role; truncate students,topics,candidate_access,closed_autocheck,app_feature_flags,topic_homework,topic_homework_attempts,
     personal_windows,courses,groups,subscription_tariffs,student_subscriptions,subscription_payment_methods,
     subscription_promo_redemptions,subscription_payments;
     select set_config('test.uid','${U(1)}',false);
     insert into students values ('${U(1)}','${U(1)}'),('${U(2)}','${U(2)}');
-    insert into topics values ('${U(10)}','lesson'),('${U(11)}','control'),('${U(12)}',null),('${U(13)}','check');
+    insert into topics(id,kind) values ('${U(10)}','lesson'),('${U(11)}','control'),('${U(12)}',null),('${U(13)}','check');
     insert into candidate_access values ('${U(1)}','${U(10)}'),('${U(1)}','${U(11)}'),('${U(1)}','${U(12)}'),('${U(2)}','${U(13)}');`)
 }
 async function value<T>(sql: string, args: unknown[] = []): Promise<T> {
@@ -131,6 +149,20 @@ describe('batched material visibility', () => {
     await same()
     expect(await ids('student_tmi_condition_topics')).toContain(U(11))
   })
+  it('matches the live gate for inherited settings, student attempts and read-only mode', async () => {
+    await reset()
+    await db.exec(`update topics set autocheck_solutions_after_finish = true where id = '${U(13)}';
+      update topics set source_topic_id = '${U(13)}' where id = '${U(10)}';
+      update topics set autocheck_solutions_after_finish = true where id = '${U(11)}';
+      insert into topic_homework values ('${U(20)}','${U(10)}',null);
+      insert into closed_autocheck values ('${U(10)}','${U(1)}'),('${U(11)}','${U(2)}');`)
+    expect(await ids('student_tmi_solution_topics')).toEqual([U(12)])
+    expect(await ids('student_tmi_solution_topics')).toEqual(await ids('student_tmi_solutions_live_reference'))
+    await db.exec(`insert into app_feature_flags values ('read_only_mode',true)`)
+    expect(await ids('student_tmi_solution_topics')).toEqual([U(10),U(12)])
+    expect(await ids('student_tmi_solution_topics')).toEqual(await ids('student_tmi_solutions_live_reference'))
+  })
+
   it('runs for an authenticated user without granting access to backing tables', async () => {
     await reset()
     await db.exec('set role authenticated')
