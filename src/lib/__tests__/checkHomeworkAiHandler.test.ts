@@ -81,12 +81,12 @@ const SECRET = { 'X-Cron-Secret': ENV.CRON_SECRET }
 
 describe('боевой путь (без benchmark)', () => {
   it('заявка от имени пользователя, processing → done, находки; тело модели — боевое', async () => {
-    const res = await handler(post({ attempt_id: ATTEMPT_ID }))
+    const res = await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ job_id: 'job-1', findings: 1 })
 
     const rpc = state.db.filter(c => c.kind === 'rpc')
-    expect(rpc).toEqual([{ client: 'user', kind: 'rpc', target: 'topic_homework_ai_request_check', ops: [['call', { p_attempt_id: ATTEMPT_ID }]] }])
+    expect(rpc).toEqual([{ client: 'user', kind: 'rpc', target: 'topic_homework_ai_request_once', ops: [['call', { p_attempt_id: ATTEMPT_ID, p_previous_job_id: null }]] }])
 
     const jobs = touched('topic_homework_ai_jobs')
     expect(jobs.map(c => (c.ops[0][1] as Record<string, unknown>).status)).toEqual(['processing', 'done'])
@@ -127,7 +127,7 @@ describe('боевой путь (без benchmark)', () => {
     model.choices[0].message.content = JSON.stringify(answer)
     state.model = { status: 200, body: model }
 
-    const res = await handler(post({ attempt_id: ATTEMPT_ID }))
+    const res = await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     expect(await res.json()).toEqual({ job_id: 'job-1', findings: 1 })
     expect(JSON.stringify(state.fetches[0].body)).toContain('Задание №2')
     expect(touched('topic_homework_ai_jobs')[1].ops[0][1]).toMatchObject({
@@ -149,7 +149,7 @@ describe('боевой путь (без benchmark)', () => {
     model.choices[0].message.content = JSON.stringify(answer)
     state.model = { status: 200, body: model }
 
-    const res = await handler(post({ attempt_id: ATTEMPT_ID }))
+    const res = await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     expect(await res.json()).toEqual(expect.objectContaining({ job_id: 'job-1', findings: expect.any(Number) }))
     const request = JSON.stringify(state.fetches[0].body)
     expect(request).toContain('Страница #1: Задание №2 · solution.pdf, стр. 1')
@@ -158,13 +158,13 @@ describe('боевой путь (без benchmark)', () => {
 
   it('AI_MODEL проекта идёт в бой как есть', async () => {
     state.env.AI_MODEL = 'some/other-model'
-    await handler(post({ attempt_id: ATTEMPT_ID }))
+    await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     expect(state.fetches[0].body).toMatchObject({ model: 'some/other-model', max_tokens: 6000 })
   })
 
   it('нет прав — 403 без модели и без записей', async () => {
     state.rpc = { data: null, error: { message: 'Нет прав на проверку' } }
-    const res = await handler(post({ attempt_id: ATTEMPT_ID }))
+    const res = await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ error: 'Нет прав на проверку', job_id: null })
     expect(state.fetches).toHaveLength(0)
@@ -173,10 +173,18 @@ describe('боевой путь (без benchmark)', () => {
 
   it.each([402, 429, 500, 502, 503])('fails once on provider HTTP %i', async status => {
     state.model = { status, body: { error: { code: status } } }
-    const res = await handler(post({ attempt_id: ATTEMPT_ID }))
+    const res = await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     expect(await res.json()).toMatchObject({ error: expect.stringContaining(String(status)), provider_status: status })
     expect(touched('topic_homework_ai_jobs').at(-1)!.ops[0][1]).toMatchObject({ status: 'failed' })
     expect(state.fetches).toHaveLength(1)
+  })
+
+  it('asks an old client to refresh without creating a job or contacting the provider', async () => {
+    const res = await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('Обновите страницу')
+    expect(state.db).toHaveLength(0)
+    expect(state.fetches).toHaveLength(0)
   })
 
   it('reuses an already claimed job without touching its result or calling the provider', async () => {
@@ -192,10 +200,10 @@ describe('боевой путь (без benchmark)', () => {
 
   it('records timeout and refuses a truncated grade', async () => {
     state.model = { throws: new DOMException('deadline', 'TimeoutError') }
-    const timeout = await handler(post({ attempt_id: ATTEMPT_ID }))
+    const timeout = await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     expect((await timeout.json()).error).toContain('408')
     state.model = { status: 200, body: { choices: [{ finish_reason: 'length', message: { content: '{}' } }] } }
-    const truncated = await handler(post({ attempt_id: ATTEMPT_ID }))
+    const truncated = await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     expect((await truncated.json()).error).toContain('лимита')
     expect(touched('topic_homework_ai_findings')).toHaveLength(0)
   })
@@ -277,7 +285,7 @@ describe('замер §247: прогон', () => {
   })
 
   it('промпт и страницы замера — дословно боевые', async () => {
-    await handler(post({ attempt_id: ATTEMPT_ID }))
+    await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     const combat = state.fetches[0].body as Record<string, unknown>
     resetHarness({ env: { ...ENV }, rpc: { data: 'job-1', error: null }, tables: workTables(), model: { status: 200, body: modelAnswer() } })
     await handler(post(BENCH, SECRET))
@@ -411,7 +419,7 @@ describe('§260: баллы по критериям учителя', () => {
   it('критерии дошли: промпт просит баллы и таблицу, сумма и оценка — кодом, столбцы §260 в записи', async () => {
     withCriteria()
     state.model = { status: 200, body: pointsAnswer({ grade_table: TABLE, max_total: 5 }) }
-    await handler(post({ attempt_id: ATTEMPT_ID }))
+    await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     const prompt = JSON.stringify(state.fetches[0].body)
     expect(prompt).toContain('grade_table')
     expect(prompt).toContain('max_points')
@@ -429,7 +437,7 @@ describe('§260: баллы по критериям учителя', () => {
   it('сверка не сошлась — оценки нет, пометка в разборе, уверенность не выше medium', async () => {
     withCriteria()
     state.model = { status: 200, body: pointsAnswer({ grade_table: TABLE, max_total: 6 }) }
-    await handler(post({ attempt_id: ATTEMPT_ID }))
+    await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     const done = doneUpdate()
     expect(done).toMatchObject({ grading: 'criteria_mismatch', points_total: 3, points_max: 5, suggested_score: null, confidence: 'medium' })
     expect(String(done.summary)).toContain('Проверьте баллы: критерии прочитаны не полностью (сумма максимумов по заданиям 5, а в критериях максимум 6)')
@@ -437,7 +445,7 @@ describe('§260: баллы по критериям учителя', () => {
 
   it('без критериев баллы модели не читаются, а запись — та же, что до §260 (без новых столбцов)', async () => {
     state.model = { status: 200, body: pointsAnswer({ grade_table: TABLE, max_total: 5 }) }
-    await handler(post({ attempt_id: ATTEMPT_ID }))
+    await handler(post({ attempt_id: ATTEMPT_ID, previous_job_id: null }))
     const prompt = JSON.stringify(state.fetches[0].body)
     expect(prompt).not.toContain('grade_table')
     const done = doneUpdate()

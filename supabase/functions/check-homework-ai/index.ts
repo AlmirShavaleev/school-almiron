@@ -214,10 +214,13 @@ Deno.serve(async (req) => {
       const asUser = createClient(url, anonKey, {
         global: { headers: { Authorization: authHeader } },
       })
-      const args = { p_attempt_id: attemptId }
-      const { data: newJobId, error: rpcError } = 'previous_job_id' in body
-        ? await asUser.rpc('topic_homework_ai_request_once', { ...args, p_previous_job_id: body.previous_job_id })
-        : await asUser.rpc('topic_homework_ai_request_check', args)
+      if (!('previous_job_id' in body)) {
+        return fail(409, 'Обновите страницу перед запуском ИИ-проверки.')
+      }
+      const { data: newJobId, error: rpcError } = await asUser.rpc('topic_homework_ai_request_once', {
+        p_attempt_id: attemptId,
+        p_previous_job_id: body.previous_job_id,
+      })
       if (rpcError) return fail(403, rpcError.message)
       jobId = String(newJobId)
     }
