@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderHook, waitFor } from '@testing-library/react'
+import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { PropsWithChildren } from 'react'
 
 /**
  * §262. Загрузчики задач каталога (страницы каталога, корзина, PDF ученика,
@@ -12,10 +14,11 @@ const SECRET = /answer_html|solution_html|solution_plan_html|grade_criteria_html
 const net = vi.hoisted(() => ({
   selects: [] as Array<{ table: string; cols: string }>,
   rpcs: [] as Array<[string, Record<string, unknown> | undefined]>,
+  role: 'student',
 }))
 
 const TASKS = [
-  { id: 't1', external_id: 1, section_id: 's1', subject: 'Математика', exam_type: 'ЕГЭ', statement_html: '<p>1</p>', has_answer: true, has_solution: true, position: 1, is_published: true, catalog_sections: { title: 'Раздел' } },
+  { id: 't1', external_id: 1, section_id: 's1', subject: 'Математика', exam_type: 'ЕГЭ', statement_html: '<p>1</p>', has_answer: true, has_solution: true, position: 1, is_published: true, catalog_sections: { title: 'Раздел' }, section: { id: 's1', title: 'Раздел' }, links: [{ topic_id: 'topic-1' }], assets: [{ id: 'a1', kind: 'statement', storage_path: 'figure.png' }] },
   { id: 't2', external_id: 2, section_id: 's1', subject: 'Математика', exam_type: 'ЕГЭ', statement_html: '<p>2</p>', has_answer: true, has_solution: true, position: 2, is_published: true, catalog_sections: { title: 'Раздел' } },
 ]
 
@@ -29,7 +32,7 @@ function chain(table: string) {
   }
   const c: Record<string, unknown> = {}
   const self = () => c
-  for (const m of ['eq', 'in', 'order', 'range', 'limit', 'ilike', 'not', 'gte', 'lte', 'neq', 'is']) c[m] = self
+  for (const m of ['eq', 'in', 'order', 'range', 'limit', 'ilike', 'not', 'gte', 'lte', 'neq', 'is', 'abortSignal']) c[m] = self
   c.select = (cols: string) => { net.selects.push({ table, cols }); return c }
   c.single = () => Promise.resolve({ data: rows()[0] ?? null, error: null })
   c.maybeSingle = () => Promise.resolve({ data: rows()[0] ?? null, error: null })
@@ -54,14 +57,23 @@ vi.mock('@/lib/supabase', () => ({
 }))
 vi.mock('@/store/authStore', () => {
   const state = { profile: { id: 'p1', role: 'student' } }
-  return { useAuthStore: (sel?: (s: typeof state) => unknown) => (sel ? sel(state) : state) }
+  return { useAuthStore: (sel?: (s: typeof state) => unknown) => {
+    state.profile.role = net.role
+    return sel ? sel(state) : state
+  } }
 })
 vi.mock('@/store/staffModeStore', () => ({ useNeedsOwnDataFilter: () => false }))
 
-import { useCatalogTask, useCatalogTasksBatch } from '@/hooks/useCatalog'
+import { useCatalogSearch, useCatalogTask, useCatalogTasksBatch } from '@/hooks/useCatalog'
+import { PhysicsTopicEditorButton } from '@/components/catalog/PhysicsTopicEditorButton'
 import { useVariantDetail } from '@/hooks/useVariants'
 
-beforeEach(() => { net.selects = []; net.rpcs = [] })
+beforeEach(() => { net.selects = []; net.rpcs = []; net.role = 'student' })
+
+function queryWrapper() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+}
 
 function noSecretColumnsRequested() {
   const fromTasks = net.selects.filter(s => s.table === 'catalog_tasks')
@@ -82,11 +94,36 @@ describe('загрузчики задач каталога (§262)', () => {
   })
 
   it('одна задача (страница задачи): то же правило', async () => {
-    const { result } = renderHook(() => useCatalogTask('t1'))
+    const { result } = renderHook(() => useCatalogTask('t1'), { wrapper: queryWrapper() })
     await waitFor(() => expect(result.current.task).not.toBeNull())
     noSecretColumnsRequested()
     expect(net.rpcs).toContainEqual(['catalog_task_texts', { p_task_ids: ['t1'] }])
-    expect(result.current.task).toMatchObject({ answer_html: '<p>ответ 1</p>', answers_locked: false })
+    expect(net.selects.map(s => s.table)).toEqual(['catalog_tasks'])
+    expect(result.current.task).toMatchObject({
+      answer_html: '<p>ответ 1</p>', answers_locked: false, section: { title: 'Раздел' },
+      hasTopicAssigned: true, assets: [{ id: 'a1' }],
+    })
+  })
+
+  it('поиск в разделе загружает краткие результаты одним запросом', async () => {
+    const { result } = renderHook(() => useCatalogSearch('движение', 's1', true, { summaryOnly: true }))
+    await waitFor(() => expect(result.current.results).toHaveLength(2))
+    expect(net.selects.map(s => s.table)).toEqual(['catalog_tasks'])
+    expect(net.selects[0].cols).not.toContain('catalog_task_assets')
+    expect(net.rpcs).toEqual([])
+    expect(result.current.results[0]).toMatchObject({ statement_html: '<p>1</p>', hasTopicAssigned: true })
+    expect(result.current.results[1]).toMatchObject({ id: 't2', hasTopicAssigned: false })
+  })
+
+  it('редактор загружает связи только открытой задачи', async () => {
+    net.role = 'admin'
+    const Wrapper = queryWrapper()
+    render(<Wrapper>{TASKS.map(task => <PhysicsTopicEditorButton key={task.id} taskId={task.id} />)}</Wrapper>)
+    const buttons = screen.getAllByRole('button', { name: 'Изменить темы' })
+    expect(net.selects).toEqual([])
+
+    fireEvent.click(buttons[0])
+    await waitFor(() => expect(net.selects.map(s => s.table)).toEqual(['catalog_task_topics']))
   })
 
   it('вариант в конструкторе: строки без ответов, тексты — одним вызовом на все задачи', async () => {

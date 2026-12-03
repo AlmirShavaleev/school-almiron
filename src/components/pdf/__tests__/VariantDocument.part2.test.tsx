@@ -106,6 +106,21 @@ describe('VariantDocument — часть 2 в печати', () => {
     expect(screen.queryByText('Критерии оценивания')).toBeNull()
   })
 
+  it('печатает ответ и решение только у доступной задачи', () => {
+    const available = makeTask({ ...part1, solution_html: '<p>Разбор доступной задачи</p>' })
+    const locked = makeTask({
+      ...part1, id: 'locked', answers_locked: true, statement_html: '<p>Условие закрытой задачи</p>',
+      answer_html: '<p>12345</p>', solution_html: '<p>Закрытое решение</p>',
+    })
+    render(<VariantDocument items={items(available, locked)} settings={settings({ showExplanations: true })} />)
+
+    expect(screen.getByText('42')).toBeInTheDocument()
+    expect(screen.getByText('Разбор доступной задачи')).toBeInTheDocument()
+    expect(screen.getByText('Условие закрытой задачи')).toBeInTheDocument()
+    expect(screen.queryByText('12345')).not.toBeInTheDocument()
+    expect(screen.queryByText('Закрытое решение')).not.toBeInTheDocument()
+  })
+
   it('в сводной таблице ответов у части 2 стоит «разв.», а не пустая клетка', () => {
     render(
       <VariantDocument items={items(part1, part2)} settings={settings({ showKey: true })} />,

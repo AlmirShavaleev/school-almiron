@@ -3,12 +3,8 @@ import { CheckCircle2, ChevronLeft, ChevronRight, BookOpen, Search, X, AlertCirc
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { isCatalogLockedError } from '@/lib/catalogLock'
 import { CatalogLockedNotice } from '@/components/catalog/CatalogLockedNotice'
-import { useCatalogTopics, useCatalogSectionHeader, useCatalogSearch, SUBJECT_SLUGS, useCatalogPhysicsTopicSections, type CatalogViewMode } from '@/hooks/useCatalog'
+import { useCatalogTopics, useCatalogSectionHeader, useCatalogSearch, SUBJECT_SLUGS, type CatalogViewMode } from '@/hooks/useCatalog'
 import { useAuthStore } from '@/store/authStore'
-import { useCatalogPractice } from '@/hooks/useCatalogPractice'
-import { CatalogNumberProgress } from '@/components/catalog/CatalogNumberProgress'
-
-const NO_TASKS: string[] = []
 
 const STAFF_ROLES = new Set(['teacher', 'curator', 'admin', 'owner'])
 
@@ -21,31 +17,24 @@ export function CatalogSectionPage() {
   const subjectLabel = subjectSlug === 'physics' ? 'Физика' : 'Математика'
   const examLabel = examSlug === 'ege' ? 'ЕГЭ' : 'ОГЭ'
   const [retryKey, setRetryKey] = useState(0)
-  const { sections: aiSections, loading: aiSectionsLoading, error: aiSectionsError } = useCatalogPhysicsTopicSections(subjectSlug === 'physics' && examSlug === 'ege' && view === 'physics-topics', retryKey)
-  const { section: examSection, locked: sectionLocked, error: sectionError } = useCatalogSectionHeader(
-    view === 'exam' ? sectionId : undefined, subjectLabel, examLabel, retryKey,
+  const { section, locked: sectionLocked, error: sectionError } = useCatalogSectionHeader(
+    sectionId, subjectLabel, examLabel, retryKey, view,
   )
   const { topics, loading, error } = useCatalogTopics(sectionId, retryKey, view, subjectLabel, examLabel)
   const { profile } = useAuthStore()
-  const aiSection = aiSections.find(s => s.id === sectionId)
-  const section = view === 'physics-topics' ? aiSection : examSection
-  const backSlug = examSection ? (SUBJECT_SLUGS[examSection.subject] ?? subjectSlug) : subjectSlug
+  const backSlug = section ? (SUBJECT_SLUGS[section.subject] ?? subjectSlug) : subjectSlug
 
   const [query, setQuery] = useState('')
   const searchEnabled = view === 'exam'
-  const { results: searchResults, loading: searchLoading, error: searchError } = useCatalogSearch(query, sectionId, searchEnabled)
+  const { results: searchResults, loading: searchLoading, error: searchError } = useCatalogSearch(query, sectionId, searchEnabled, { summaryOnly: true })
   const isSearching = query.trim().length >= 2
 
   const isStaff = profile && STAFF_ROLES.has(profile.role)
-  // §256. Ученику — зона номера раздела, вехи и «Как начисляются баллы»
-  // (сюда ведёт «Решать №6 →» с главной).
-  const practice = useCatalogPractice(sectionId, NO_TASKS, profile?.role === 'student' && view === 'exam')
 
   // Скелет только на месте списка тем. Хлебные крошки, заголовок раздела и
   // поиск не зависят от загрузки — сносить их вместе со списком значит
   // показывать пустой экран там, где половина содержимого уже известна.
-  const listLoading = loading || (view === 'physics-topics' && aiSectionsLoading)
-  const loadError = error || sectionError || (view === 'physics-topics' ? aiSectionsError : null)
+  const loadError = error || sectionError
   if (sectionLocked || isCatalogLockedError(loadError)) return <div className="mx-auto max-w-3xl"><CatalogLockedNotice /></div>
   if (loadError) return <ErrorState message={loadError} onRetry={() => setRetryKey(key => key + 1)} />
 
@@ -68,10 +57,6 @@ export function CatalogSectionPage() {
         <h1 className="text-xl font-bold text-gray-900">{section?.title ?? 'Раздел'}</h1>
         <p className="text-gray-500 text-sm mt-1">{view === 'physics-topics' ? 'Выберите физическую тему' : 'Выберите тему'}</p>
       </div>
-
-      {practice.state?.number && practice.state.rules && (
-        <CatalogNumberProgress number={practice.state.number} rules={practice.state.rules} />
-      )}
 
       {subjectSlug === 'physics' && examSlug === 'ege' && (
         <div className="inline-flex rounded-2xl bg-slate-100 p-1 ring-1 ring-slate-200/80">
@@ -97,7 +82,7 @@ export function CatalogSectionPage() {
           type="text"
           value={query}
           onChange={e => setQuery(e.target.value)}
-          placeholder="Поиск по номеру или тексту задачи…"
+          placeholder="Текст задачи или ID через запятую…"
           className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-primary-300 focus:border-primary-400 bg-white"
           data-testid="catalog-search-input"
         />
@@ -150,7 +135,7 @@ export function CatalogSectionPage() {
             </Link>
           ))}
         </div>
-      ) : listLoading ? (
+      ) : loading ? (
         <TopicListSkeleton />
       ) : topics.length === 0 ? (
         <EmptyState />

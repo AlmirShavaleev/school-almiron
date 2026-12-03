@@ -348,16 +348,4 @@ export async function buildAttemptPdf({ snapshot, report, onProgress }: BuildAtt
 }
 
 /** Скачивание: ссылка на время, клик, и сразу освободить память. */
-export function downloadBlob(blob: Blob, fileName: string) {
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = fileName
-  link.rel = 'noopener'
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  // Клик уже начал сохранение; ссылку держим один тик, чтобы не отозвать её
-  // у браузера прямо из-под скачивания.
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
+export { downloadBlob } from './downloadBlob'

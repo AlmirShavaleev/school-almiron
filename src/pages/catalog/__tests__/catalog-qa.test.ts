@@ -168,16 +168,12 @@ describe('Role access', () => {
     expect(allowList).not.toContain('"parent"')
   })
 
-  it('catalog_task_progress select is restricted to own rows (user_id = auth.uid())', () => {
-    // Verified in DB: policy catalog_progress_select_own has USING (user_id = auth.uid())
-    // and catalog_progress_insert_own has WITH CHECK (user_id = auth.uid())
-    // This is a data contract test — if the frontend code tries to bypass it,
-    // RLS on the DB level will reject it.
+  it('catalog completion reads the current student’s correct attempts', () => {
     const src = read('src/hooks/useCatalog.ts')
-    // Frontend only reads own progress (no admin bypass from client code)
-    expect(src).toContain("from('catalog_task_progress')")
-    // No attempt to read all users' progress from student client
-    expect(src).not.toContain('.neq(')  // no filter bypasses
+    expect(src).toContain("from('catalog_task_attempts')")
+    expect(src).toContain(".eq('profile_id', userId)")
+    expect(src).toContain(".eq('verdict', 'correct')")
+    expect(src).not.toContain("from('catalog_task_progress')")
   })
 })
 
@@ -1081,7 +1077,7 @@ describe('Physics topics mode', () => {
     expect(src).toContain('useCatalogTopicTasks(sectionLocked ? undefined : topicId, {')
     expect(src).toContain('view, retryKey, filter, difficulties: difficultyFilter')
     expect(src).toContain("useCatalogTopics(sectionId, retryKey, view, subjectLabel, examLabel)")
-    expect(src).toContain('useCatalogPhysicsTopicSections(isPhysicsTopicsView, retryKey)')
+    expect(src).toContain('sectionId, subjectLabel, examLabel, retryKey, view,')
     expect(src).toContain("view === 'physics-topics' ? '&view=physics-topics' : ''")
   })
 
@@ -1213,14 +1209,6 @@ describe('Search — unassigned tasks', () => {
     // Query goes directly to catalog_tasks, not through catalog_task_topics
     expect(hookSrc).toContain('useCatalogSearch')
     expect(hookSrc).toContain(".ilike('statement_html'")
-  })
-
-  it('задача без темы находится через поиск — hasTopicAssigned проверяется отдельно', () => {
-    const hookSrc = read('src/hooks/useCatalog.ts')
-    expect(hookSrc).toContain('hasTopicAssigned')
-    // Было `linkedSet.has(r.id)`; переменную переименовали в task, а проверку по
-    // тексту исходника забыли обновить — тест падал независимо от правок каталога.
-    expect(hookSrc).toContain('linkedSet.has(task.id)')
   })
 
   it('результаты поиска открываются через /catalog/task/:id', () => {

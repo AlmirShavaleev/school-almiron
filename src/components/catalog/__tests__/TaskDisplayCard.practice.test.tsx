@@ -17,7 +17,7 @@ import type { CatalogTaskTexts } from '@/lib/catalogTaskTexts'
 /**
  * §256. Задача каталога у ученика: поле ответа + «Проверить» у проверяемых
  * задач; ответ и решение открываются через раскрытие в базе (после него
- * задача не засчитывается); вердикт и награды — только из ответа базы.
+ * задача не засчитывается); вердикт приходит из ответа базы.
  */
 const task = {
   id: 't1', section_id: 's6', subject: 'Математика', exam_type: 'ЕГЭ', external_id: 256100, position: 1, is_published: true,
@@ -40,8 +40,8 @@ const revealed: CatalogTaskTexts = {
 
 function setup(state: TaskPracticeState | undefined, onCheck: (a: string) => Promise<CheckOutcome>, onReveal = vi.fn(async (): Promise<CatalogTaskTexts | null> => revealed)) {
   const practice: TaskPracticeProps = { state, onCheck, onReveal }
-  const r = render(<TaskDisplayCard task={task} number={1} onToggle={() => {}} practice={practice} />)
-  return { ...r, onReveal, rerenderWith: (s: TaskPracticeState) => r.rerender(<TaskDisplayCard task={task} number={1} onToggle={() => {}} practice={{ state: s, onCheck, onReveal }} />) }
+  render(<TaskDisplayCard task={task} number={1} practice={practice} />)
+  return { onReveal }
 }
 
 async function answer(text: string) {
@@ -53,7 +53,7 @@ beforeEach(() => { toastSuccess.mockClear() })
 
 describe('TaskDisplayCard — проверка ответа (§256)', () => {
   it('неверно: «Пока неверно…», кнопка «Проверить ещё раз», баллов и тоста нет', async () => {
-    const onCheck = vi.fn(async () => ({ result: result({ verdict: 'wrong', counted: false, points: 0, answer_html: null }), change: null, error: null }))
+    const onCheck = vi.fn(async () => ({ result: result({ verdict: 'wrong', counted: false, points: 0, answer_html: null }), error: null }))
     setup(fresh, onCheck)
     expect(screen.queryByTestId('task-self-check')).toBeNull()
     await answer('8')
@@ -64,16 +64,21 @@ describe('TaskDisplayCard — проверка ответа (§256)', () => {
     expect(toastSuccess).not.toHaveBeenCalled()
   })
 
-  it('верно и засчитано: «Верно! +5 баллов школы · +1 к прогнозу» и тост', async () => {
-    const onCheck = vi.fn(async () => ({ result: result({}), change: { ready: true, delta: 1.1, score: 56.2 }, error: null }))
-    setup(fresh, onCheck)
+  it.each([['Математика', 'math'], ['Физика', 'physics']])('%s: показывает вердикт без бонусов, присланных сервером', async (subject, key) => {
+    const onCheck = vi.fn(async () => ({
+      result: result({ subject: key, milestone_bonus: 30 }),
+      error: null,
+    }))
+    render(<TaskDisplayCard task={{ ...task, subject }} practice={{
+      state: fresh, onCheck, onReveal: vi.fn(),
+    }} />)
+    expect(screen.queryByTestId('task-answer-hint')).not.toBeInTheDocument()
+
     await answer(' 7 ')
-    const res = screen.getByTestId('task-answer-result')
-    expect(res).toHaveAttribute('data-counted', 'true')
-    expect(res).toHaveTextContent('Верно!')
-    expect(res).toHaveTextContent('+5 баллов школы')
-    expect(screen.getByTestId('task-answer-forecast')).toHaveTextContent('+1 к прогнозу')
-    expect(toastSuccess).toHaveBeenCalledWith('+5 баллов школы · прогноз 56')
+
+    expect(screen.getByTestId('task-answer-result')).toHaveTextContent(/^Верно!$/)
+    expect(screen.queryByTestId('task-answer-forecast')).not.toBeInTheDocument()
+    expect(toastSuccess).not.toHaveBeenCalled()
     expect(onCheck).toHaveBeenCalledWith('7')
   })
 
@@ -85,15 +90,12 @@ describe('TaskDisplayCard — проверка ответа (§256)', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Введите ответ')
   })
 
-  it('«Показать ответ» сначала отмечает раскрытие в базе, потом показывает; подсказка меняется', async () => {
-    const { onReveal, rerenderWith } = setup(fresh, vi.fn())
-    expect(screen.getByTestId('task-answer-hint')).toHaveTextContent('Если открыть ответ или решение до проверки, задача в прогноз и баллы не пойдёт.')
+  it('«Показать ответ» сначала отмечает раскрытие в базе, потом показывает ответ', async () => {
+    const { onReveal } = setup(fresh, vi.fn())
     expect(screen.queryByText('Ответ', { selector: 'div' })).toBeNull()
     await act(async () => { fireEvent.click(screen.getByTestId('task-show-answer')) })
     expect(onReveal).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(screen.getByText('7')).toBeInTheDocument())
-    rerenderWith({ ...fresh, revealed: true })
-    expect(screen.getByTestId('task-answer-hint')).toHaveTextContent('Ответ открыт — эта задача в прогноз и баллы уже не пойдёт.')
   })
 
   it('«Показать решение» — тоже через раскрытие; ошибка раскрытия — ответа не показываем', async () => {
@@ -105,29 +107,21 @@ describe('TaskDisplayCard — проверка ответа (§256)', () => {
     expect(screen.queryByText('x − 3 = 4')).toBeNull()
   })
 
-  it('верно после раскрытия — «Верно, но ответ был открыт», без баллов и тоста', async () => {
-    const onCheck = vi.fn(async () => ({ result: result({ counted: false, revealed_before: true, points: 0 }), change: null, error: null }))
+  it('верный ответ после раскрытия тоже получает вердикт', async () => {
+    const onCheck = vi.fn(async () => ({ result: result({ counted: false, revealed_before: true, points: 0 }), error: null }))
     setup({ ...fresh, revealed: true }, onCheck)
     await answer('7')
-    expect(screen.getByTestId('task-answer-result')).toHaveTextContent('Верно, но ответ был открыт — в прогноз и баллы не идёт')
+    expect(screen.getByTestId('task-answer-result')).toHaveTextContent(/^Верно!$/)
     expect(toastSuccess).not.toHaveBeenCalled()
   })
 
-  it('уже решена: поля нет, «Решено — засчитано»; раскрытие решённой задачи базу не трогает', async () => {
+  it('у уже решённой задачи виден статус «Решено» и можно открыть ответ', async () => {
     const { onReveal } = setup({ ...fresh, solved: true, counted: true, attempts: 1, lastVerdict: 'correct' }, vi.fn())
     expect(screen.queryByTestId('task-answer-input')).toBeNull()
-    expect(screen.getByTestId('task-answer-result')).toHaveTextContent('Решено — засчитано в прогноз и баллы')
+    expect(screen.getByTestId('task-answer-result')).toHaveTextContent(/^Решено$/)
     await act(async () => { fireEvent.click(screen.getByTestId('task-show-answer')) })
     expect(onReveal).not.toHaveBeenCalled()
     expect(screen.getByText('7')).toBeInTheDocument()
-  })
-
-  it('повтор той же задачи — «уже решена», баллов нет', async () => {
-    const onCheck = vi.fn(async () => ({ result: result({ already_solved: true, counted: false, points: 0 }), change: null, error: null }))
-    setup(fresh, onCheck)
-    await answer('7')
-    expect(screen.getByTestId('task-answer-result')).toHaveTextContent('Верно — эта задача уже решена')
-    expect(toastSuccess).not.toHaveBeenCalled()
   })
 
   it('непроверяемая (часть 2 / эталон без короткого ответа): поля нет, ответ — как раньше, без раскрытия', async () => {
@@ -146,7 +140,7 @@ describe('TaskDisplayCard — проверка ответа (§256)', () => {
   })
 
   it('ошибка базы (лимит) — текст ошибки', async () => {
-    const onCheck = vi.fn(async () => ({ result: null, change: null, error: 'Слишком много проверок подряд — подождите минуту' }))
+    const onCheck = vi.fn(async () => ({ result: null, error: 'Слишком много проверок подряд — подождите минуту' }))
     setup(fresh, onCheck)
     await answer('7')
     expect(screen.getByRole('alert')).toHaveTextContent('Слишком много проверок подряд')

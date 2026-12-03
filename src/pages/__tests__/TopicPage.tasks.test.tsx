@@ -196,6 +196,17 @@ describe('Страница темы — задачи к уроку (§175)', () 
     expect(screen.getByText('Верно 1 из 3')).toBeVisible()
   })
 
+  it('показывает только онлайн-задания в ДЗ теории кинематики 11А', async () => {
+    topicId = '98ef4c2f-3810-4320-ad65-eed9449553d4'
+    courseId = PHYSICS_11A
+    hasHomework = true
+    renderPage('?tab=homework&task=item-2')
+    const questions = await screen.findByRole('region', { name: 'Задания с автопроверкой' })
+    expect(within(questions).getByTestId('statement')).toHaveTextContent('Условие 2')
+    expect(within(questions).getByLabelText('Ответ на задачу')).toBeVisible()
+    expect(screen.queryByTestId('homework-pdf')).toBeNull()
+  })
+
   it('сохраняет последний шанс после двух ошибок и открывает решение после третьей', async () => {
     topicId = DYNAMICS_FIRST_PART
     hasHomework = true

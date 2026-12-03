@@ -255,15 +255,15 @@ export function marginsToCss(margins: VariantPrintSettings['margins']): string {
  * `@page { margin: var(--print-margins, 15mm 12mm) }`, но Chromium не
  * раскрывает пользовательские свойства внутри @page — берётся значение по
  * умолчанию, и настройка «Широкие поля» меняла превью на экране, но не сам
- * PDF. Здесь значения подставляются напрямую; правило живёт в отдельном
- * `<style media="print">` на время печати (ограничить @page селектором
- * нельзя).
+ * PDF. Здесь значения подставляются напрямую в `<style media="print">`.
+ * Именованное правило позволяет применить их только к листам варианта.
  */
 export function buildPageRule(
   orientation: VariantPrintSettings['orientation'],
   margins: VariantPrintSettings['margins'],
+  pageName?: 'almiron-variant',
 ): string {
-  return `@page { size: A4 ${orientation}; margin: ${marginsToCss(margins)}; }`
+  return `@page${pageName ? ` ${pageName}` : ''} { size: A4 ${orientation}; margin: ${marginsToCss(margins)}; }`
 }
 
 export function fontSizeToCss(fontSize: VariantPrintSettings['fontSize']): string {

@@ -377,6 +377,17 @@ body::before {
   zoom: 2;
 }
 
+/* Прямой экспорт каталога. Формулы остаются в своих размерах. */
+[data-compact-figures] .print-document .catalog-html img:not(.math, .math-display, .math-display img, .catalog-answer-template) {
+  zoom: 1;
+  min-width: 0;
+  max-width: min(45%, 76mm) !important;
+  max-height: 54mm !important;
+  width: auto !important;
+  height: auto !important;
+  object-fit: contain;
+}
+
 /*
  * Answer-template blanks (TeX-rendered А|Б / А|Б|В tables).
  * Detected in resolveHtml by ASCII-table alt pattern; gets this class added.
@@ -402,6 +413,7 @@ body::before {
 
 /* ── Print preview page (A4 simulation in modal) ─────────── */
 .print-preview-page {
+  position: relative;
   width: 794px;       /* A4 at 96dpi */
   min-height: 1123px;
   background: white;
@@ -417,7 +429,69 @@ body::before {
 /* Typography below scaled ~0.7x from the previous size (not a literal /2 —
    that made body text (5.75pt) illegible and disproportionate to formula
    images, which are SVGs and don't scale with text CSS at all). */
-.print-document {}
+.print-document > :not(.print-watermark) { position: relative; }
+
+.print-watermark {
+  position: absolute;
+  top: 148.5mm;
+  left: 50%;
+  width: 62%;
+  max-width: 127mm;
+  height: auto;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.print-preview-page[data-orientation="landscape"] .print-watermark { top: 105mm; }
+
+.catalog-download-sheet { overflow: hidden; box-shadow: none; }
+.catalog-download-content { position: relative; overflow: hidden; }
+.print-preview-page[data-compact-figures] .catalog-html table { min-width: 0; max-width: 100%; }
+.print-preview-page[data-compact-figures] .catalog-html :is(td, th) { white-space: normal; overflow-wrap: anywhere; }
+.catalog-download-footer {
+  position: absolute;
+  bottom: 5mm;
+  left: 12mm;
+  right: 12mm;
+  display: flex;
+  align-items: center;
+  gap: 3mm;
+  font: 9pt/1 Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: #475569;
+}
+.catalog-download-footer::before { content: ''; flex: 1; border-top: 0.25mm solid #cbd3dc; }
+.catalog-sheet-header,
+.print-document > .catalog-sheet-header {
+  position: absolute;
+  top: 3mm;
+  left: 12mm;
+  right: 12mm;
+  height: 8.5mm;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 0.25mm solid #cbd3dc;
+  color: #475569;
+  font: 9pt/1.2 Arial, sans-serif;
+}
+.catalog-sheet-brand { display: inline-flex; align-items: center; gap: 2mm; font-weight: 700; color: #172d62; }
+[data-catalog-type] .print-document { font: 11pt/1.45 Arial, Helvetica, sans-serif; color: #17212e; }
+[data-catalog-type="book"] .print-document { font: 11.5pt/1.45 Georgia, 'Times New Roman', serif; }
+[data-catalog-type="large"] .print-document { font: 12pt/1.5 Verdana, Arial, sans-serif; }
+[data-catalog-type] .catalog-html :is(p, td, th) { font-size: inherit; line-height: inherit; }
+[data-catalog-type] .print-task-number { font-size: 1.12em; color: #172d62; }
+[data-catalog-type] .print-section-label { font: 700 9pt/1.3 Arial, sans-serif; text-transform: none; letter-spacing: normal; }
+[data-catalog-type] .print-title { font-size: 1.35em; }
+
+.print-brand {
+  display: flex;
+  align-items: center;
+  gap: 2mm;
+  margin-bottom: 2mm;
+  color: #172d62;
+  font: 700 9pt/1.2 Arial, sans-serif;
+}
 
 .print-header          { margin-bottom: 1.8em; border-bottom: 1px solid #ccc; padding-bottom: 0.8em; }
 .print-title           { font-size: 11pt; font-weight: 700; margin: 0 0 0.3em; }
@@ -521,23 +595,37 @@ body::before {
     margin: var(--print-margins, 15mm 12mm);
   }
 
-  /* Размер и поля страницы перекрываются на время печати отдельным
-     `<style media="print" id="print-page-override">` с БУКВАЛЬНЫМИ значениями
-     (VariantPrintPanel.handlePrint → buildPageRule). Правило ниже остаётся
-     запасным: var() внутри @page Chromium не раскрывает, поэтому здесь всегда
-     берётся значение по умолчанию 15mm 12mm. */
-  /* Orientation is switched by injecting a `#print-page-override`
-     <style> tag with `@page { size: A4 landscape; }` right before printing —
-     `@page` cannot be scoped with a class/attribute selector, so JS toggles
-     the whole rule instead of just a class (see VariantPrintPanel.handlePrint). */
+  @page almiron-variant {
+    size: A4 portrait;
+    margin: 15mm 12mm;
+
+    /* Occupy the browser's default date and title slots. */
+    @top-left { content: " "; }
+    @top-center { content: " "; }
+
+    @bottom-left {
+      content: "Школа Almiron";
+      font: 8pt Arial, sans-serif;
+      color: #526687;
+    }
+
+    @bottom-right {
+      content: counter(page);
+      font: 8pt Arial, sans-serif;
+      color: #526687;
+    }
+  }
 
   .print-document {
+    page: almiron-variant;
     font-family: 'Times New Roman', Times, serif;
     font-size: var(--print-font-size, 11.5pt);
     line-height: 1.6;
     color: #000;
-    background: white;
   }
+
+  /* A fixed image repeats on each sheet and prints with background graphics off. */
+  .print-watermark { position: fixed; top: 50%; }
 
   /* Task number + start of statement should not be split by a page break */
   .print-task-head {

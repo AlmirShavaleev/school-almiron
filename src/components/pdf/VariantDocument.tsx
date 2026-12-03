@@ -13,8 +13,15 @@ import {
   type KeyEntry,
 } from '@/utils/variantPrintUtils'
 import type { VariantPrintSettings } from '@/types/variantPrint'
+import type { CatalogTaskAsset } from '@/hooks/useCatalog'
+
+function resolvePrintHtml(html: string | null | undefined, assets: CatalogTaskAsset[] | undefined) {
+  // The hidden print portal must load every figure before the browser prints it.
+  return resolveTaskHtml(html, assets).replace(/(<img\b[^>]*\sloading=)(['"])lazy\2/gi, '$1"eager"')
+}
 
 interface Props {
+  catalogHeader?: boolean
   items:    PrintableItem[]
   settings: VariantPrintSettings
   /**
@@ -47,7 +54,7 @@ interface Props {
  */
 export const VariantDocument = forwardRef<HTMLDivElement, Props>(
   function VariantDocument(
-    { items, settings, startIndex = 0, showTitleBlock = true, showKeyTable = true, keyRows: keyRowsProp, hideEmptyMessage = false },
+    { items, settings, startIndex = 0, showTitleBlock = true, showKeyTable = true, keyRows: keyRowsProp, hideEmptyMessage = false, catalogHeader = false },
     ref,
   ) {
     const {
@@ -91,14 +98,18 @@ export const VariantDocument = forwardRef<HTMLDivElement, Props>(
     // mode keeps the header as a page-level sibling, unchanged.
     const headerBlock = (
       <>
-        {(headerLeft || variantNumber) && (
+        {!catalogHeader && (headerLeft || variantNumber) && (
           <div className="print-running-header">
             <span>{headerLeft}</span>
             {variantNumber && <span>Вариант № {variantNumber}</span>}
           </div>
         )}
-        {showTitleBlock && (
+        {showTitleBlock && (!catalogHeader || title !== headerLeft) && (
           <div className="print-header">
+            {!catalogHeader && <div className="print-brand">
+              <img src="/brand/orbita-svetlyj-fon.svg" width={28} height={28} alt="" />
+              <span>Школа Almiron</span>
+            </div>}
             {title && <h1 className="print-title">{title}</h1>}
             {comment && <p className="print-comment">{comment}</p>}
             {instruction && (
@@ -114,6 +125,11 @@ export const VariantDocument = forwardRef<HTMLDivElement, Props>(
 
     return (
       <div ref={ref} className="print-document">
+        {catalogHeader && <div className="catalog-sheet-header">
+          <span className="catalog-sheet-brand"><img src="/brand/orbita-svetlyj-fon.svg" alt="" width={21} height={21} />Школа Almiron</span>
+          <span>{headerLeft}</span>
+        </div>}
+        <img className="print-watermark" src="/brand/orbita-vodyanoj-znak-pdf.svg" width={512} height={512} alt="" />
         {!isWorksheet && headerBlock}
 
         {/* ── Tasks ──────────────────────────────────────────────── */}
@@ -147,19 +163,19 @@ export const VariantDocument = forwardRef<HTMLDivElement, Props>(
                 )
               }
 
-              const stmt = resolveTaskHtml(task.statement_html, task.assets)
+              const stmt = resolvePrintHtml(task.statement_html, task.assets)
               // solution_html is the real, populated explanation field
               // (~99.9% of tasks); solution_plan_html is a separate, much
               // rarer field (~0.4%) — fall back to it only when the primary
               // field is empty, never fabricate content.
               const explanationSource = task.solution_html || task.solution_plan_html
               const explanationHtml =
-                effShowExplanations && explanationSource
-                  ? resolveTaskHtml(explanationSource, task.assets)
+                effShowExplanations && !task.answers_locked && explanationSource
+                  ? resolvePrintHtml(explanationSource, task.assets)
                   : ''
               const answerHtml =
-                effShowAnswers && task.has_answer && task.answer_html
-                  ? resolveTaskHtml(catalogAnswerSource(task.answer_html, task), task.assets)
+                effShowAnswers && !task.answers_locked && task.has_answer && task.answer_html
+                  ? resolvePrintHtml(catalogAnswerSource(task.answer_html, task), task.assets)
                   : ''
               // Часть 2: своего ответа нет, но есть критерии и максимум баллов
               // — именно по ним и проверяют (см. extendedAnswer.ts). Критерии
@@ -167,8 +183,8 @@ export const VariantDocument = forwardRef<HTMLDivElement, Props>(
               // если он выключил ответы, критериев в листе быть не должно.
               const isExtendedAnswer = hasExtendedAnswer(task)
               const criteriaHtml =
-                effShowAnswers && isExtendedAnswer
-                  ? resolveTaskHtml(task.grade_criteria_html, task.assets)
+                effShowAnswers && !task.answers_locked && isExtendedAnswer
+                  ? resolvePrintHtml(task.grade_criteria_html, task.assets)
                   : ''
               const sourceLabel = showSource ? resolveSourceLabel(task) : null
               const sectionLabel = showCodifierSection ? resolveSectionLabel(task) : null
@@ -199,7 +215,7 @@ export const VariantDocument = forwardRef<HTMLDivElement, Props>(
                     </div>
                   )}
 
-                  {effShowAnswers && (
+                  {effShowAnswers && !task.answers_locked && (
                     <div className="print-section print-section--answer">
                       <p className="print-section-label">Ответ</p>
                       {answerHtml ? (

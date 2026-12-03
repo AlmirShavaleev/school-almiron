@@ -291,6 +291,60 @@ async function fetchAllPagedRows<T>(buildQuery: (from: number, to: number) => Pr
   return rows
 }
 
+interface VerifiedCatalogSolution {
+  task_id: string
+  catalog_tasks: {
+    section_id: string
+    subject: string
+    exam_type: string
+    catalog_task_topics: { topic_id: string; source: string | null; is_primary: boolean }[]
+  }
+}
+
+const NO_CATALOG_SOLUTIONS: VerifiedCatalogSolution[] = []
+
+function useVerifiedCatalogSolutions(enabled: boolean) {
+  const { profile } = useAuthStore()
+  const userId = profile?.id
+  const query = useQuery({
+    queryKey: ['catalog-verified-solutions', userId],
+    enabled: Boolean(enabled && userId && profile?.role === 'student'),
+    staleTime: CATALOG_STRUCTURE_CACHE_MS,
+    queryFn: async ({ signal }) => {
+      const rows = await fetchAllPagedRows<VerifiedCatalogSolution>((from, to) => db
+        .from('catalog_task_attempts')
+        .select('task_id,catalog_tasks!inner(section_id,subject,exam_type,catalog_task_topics(topic_id,source,is_primary))')
+        .eq('profile_id', userId)
+        .eq('verdict', 'correct')
+        .eq('catalog_tasks.is_published', true)
+        .order('id')
+        .range(from, to)
+        .abortSignal(signal))
+      return [...new Map(rows.map(row => [row.task_id, row])).values()]
+    },
+  })
+  return query.data ?? NO_CATALOG_SOLUTIONS
+}
+
+function verifiedTaskIdsByTopic(rows: VerifiedCatalogSolution[], physicsTopics: boolean, sectionId?: string) {
+  const result = new Map<string, Set<string>>()
+  for (const row of rows) {
+    const task = row.catalog_tasks
+    if (physicsTopics && (task.subject !== 'Физика' || task.exam_type !== 'ЕГЭ')) continue
+    if (!physicsTopics && task.section_id !== sectionId) continue
+    for (const link of task.catalog_task_topics) {
+      const matches = physicsTopics
+        ? link.source === AI_PHYSICS_SOURCE && link.is_primary
+        : link.source !== AI_PHYSICS_SOURCE
+      if (!matches) continue
+      const ids = result.get(link.topic_id) ?? new Set<string>()
+      ids.add(row.task_id)
+      result.set(link.topic_id, ids)
+    }
+  }
+  return result
+}
+
 function chunk<T>(items: T[], size: number): T[][] {
   const result: T[][] = []
   for (let index = 0; index < items.length; index += size) {
@@ -374,25 +428,20 @@ async function fetchAllTopicTaskIds(topicId: string, source?: string, primaryOnl
   return [...new Set(rows.map(row => row.task_id))]
 }
 
-async function fetchCompletedTaskIdsForUser(userId: string): Promise<Set<string>> {
-  const rows = await fetchAllPagedRows<{ task_id: string }>((from, to) =>
-    db
-      .from('catalog_task_progress')
-      .select('task_id')
-      .eq('user_id', userId)
-      .eq('is_completed', true)
-      .range(from, to)
-  )
-
-  return new Set(rows.map(row => row.task_id))
-}
-
 /**
  * §262. Колонки строки задачи БЕЗ ответа, решения, плана и критериев: их
  * отдаёт только `catalog_task_texts` (после PENDING_262b прямое чтение этих
  * колонок база запрещает и персоналу, а `select *` — отказ целиком).
  */
 const TASK_ROW_SELECT = 'id, external_id, section_id, subject, exam_type, difficulty, statement_html, has_answer, has_solution, max_points, position, exam_part'
+const TASK_ASSETS_SELECT = 'assets:catalog_task_assets(id,task_id,tex_session_id,kind,storage_path,alt,position)'
+
+type TaskWithLinks = CatalogTask & { links?: { topic_id: string }[] }
+
+async function loadCompleteTaskAssets(task: CatalogTask): Promise<CatalogTaskAsset[]> {
+  const assets = task.assets ?? []
+  return assets.length < SELECT_PAGE_SIZE ? assets : fetchCatalogAssetsByTaskIds([task.id])
+}
 
 async function fetchTasksByIds(taskIds: string[]): Promise<CatalogTask[]> {
   if (taskIds.length === 0) return []
@@ -436,25 +485,6 @@ async function fetchCatalogAssetsByTaskIds(taskIds: string[]): Promise<(CatalogT
     }
     return assets
   })
-}
-
-async function fetchCompletedTaskRowsForUserByTaskIds(userId: string, taskIds: string[]): Promise<Array<{ task_id: string; is_completed?: boolean }>> {
-  if (taskIds.length === 0) return []
-
-  const rows: Array<{ task_id: string; is_completed?: boolean }> = []
-  for (const batch of chunk(taskIds, IN_FILTER_CHUNK)) {
-    const { data, error } = await db
-      .from('catalog_task_progress')
-      .select('task_id, is_completed')
-      .in('task_id', batch)
-      .eq('user_id', userId)
-      .eq('is_completed', true)
-
-    if (error) throw new Error(error.message ?? 'Не удалось загрузить каталог')
-    rows.push(...(data ?? []))
-  }
-
-  return rows
 }
 
 async function loadPhysicsTopicSections(_userId: string): Promise<{
@@ -598,15 +628,11 @@ async function loadPhysicsSectionTopics(sectionId: string, _userId: string): Pro
   }))
 }
 
-async function loadPhysicsTopicTasks(topicId: string, userId: string): Promise<{
-  tasks: CatalogTask[]
-  completedIds: Set<string>
-}> {
+async function loadPhysicsTopicTasks(topicId: string): Promise<CatalogTask[]> {
   const taskIds = await fetchAllTopicTaskIds(topicId, AI_PHYSICS_SOURCE, true)
-  if (!taskIds.length) return { tasks: [], completedIds: new Set() }
+  if (!taskIds.length) return []
 
   const tasksData = await fetchTasksByIds(taskIds)
-  const completedIds = await fetchCompletedTaskIdsForUser(userId)
 
   const allAssets = await fetchCatalogAssetsByTaskIds(taskIds)
 
@@ -621,7 +647,6 @@ async function loadPhysicsTopicTasks(topicId: string, userId: string): Promise<{
     ...task,
     difficulty: task.difficulty ?? null,
     assets: assetsByTask[task.id] ?? [],
-    is_completed: completedIds.has(task.id),
   }))
 
   const sortedTasks = [...enrichedTasks].sort((a, b) =>
@@ -630,7 +655,7 @@ async function loadPhysicsTopicTasks(topicId: string, userId: string): Promise<{
     || a.external_id - b.external_id
   )
 
-  return { tasks: sortedTasks, completedIds }
+  return sortedTasks
 }
 
 /**
@@ -701,16 +726,11 @@ export function getAssetUrl(storagePath: string): string {
 /**
  * Разделы каталога с числом задач и личным прогрессом.
  *
- * Три источника независимы (список разделов, счётчики задач, прогресс), но
- * раньше запрашивались строго друг за другом через await — три круговые
- * задержки вместо одной. Теперь Promise.all, и всё завёрнуто в react-query:
- * возврат в тот же раздел не перезапрашивает ничего.
+ * Список разделов и счётчики задач загружаются параллельно и кэшируются.
  */
 async function loadCatalogSections(
-  userId: string,
   subject?: string,
   examType?: string,
-  includeProgress = true,
 ): Promise<CatalogSection[]> {
   const sectionsQuery = (() => {
     let q = db.from('catalog_sections').select('*').eq('is_published', true)
@@ -719,22 +739,12 @@ async function loadCatalogSections(
     return q.order('position')
   })()
 
-  const [sectionsRes, countsRes, progressRows] = await Promise.all([
+  const [sectionsRes, countsRes] = await Promise.all([
     sectionsQuery,
     db.rpc('get_catalog_section_counts', {
       p_subject:   subject   ?? null,
       p_exam_type: examType  ?? null,
     }),
-    includeProgress ? fetchAllPagedRows<{ task_id: string; catalog_tasks?: { section_id?: string } }>((from, to) => {
-      let q = db
-        .from('catalog_task_progress')
-        .select('task_id, catalog_tasks!inner(section_id)')
-        .eq('user_id', userId)
-        .eq('is_completed', true)
-      if (subject) q = q.eq('catalog_tasks.subject', subject)
-      if (examType) q = q.eq('catalog_tasks.exam_type', examType)
-      return q.order('task_id').range(from, to)
-    }) : [],
   ])
 
   if (sectionsRes.error) throw new Error(sectionsRes.error.message ?? 'Не удалось загрузить каталог')
@@ -754,18 +764,11 @@ async function loadCatalogSections(
     part2BySec[row.section_id] = row.part2_count ?? 0
   }
 
-  const doneBySec: Record<string, number> = {}
-  for (const p of progressRows) {
-    const secId = p.catalog_tasks?.section_id
-    if (secId) doneBySec[secId] = (doneBySec[secId] ?? 0) + 1
-  }
-
   return ((sectionsRes.data ?? []) as CatalogSection[]).map(s => ({
     ...s,
     task_count:      countBySec[s.id] ?? 0,
     part1_count:     part1BySec[s.id] ?? 0,
     part2_count:     part2BySec[s.id] ?? 0,
-    completed_count: doneBySec[s.id]  ?? 0,
   }))
 }
 
@@ -775,16 +778,24 @@ function catalogSectionsKey(userId?: string, subject?: string, examType?: string
 
 export function useCatalogSections(subject?: string, examType?: string, _retryKey?: number, enabled = true) {
   const { profile } = useAuthStore()
+  const solutions = useVerifiedCatalogSolutions(enabled)
   const query = useQuery({
     queryKey: catalogSectionsKey(profile?.id, subject, examType, _retryKey, profile?.role),
     enabled: enabled && Boolean(profile?.id),
     staleTime: CATALOG_STRUCTURE_CACHE_MS,
     gcTime: CATALOG_STRUCTURE_CACHE_MS * 6,
-    queryFn: () => loadCatalogSections(profile!.id, subject, examType, profile?.role === 'student'),
+    queryFn: () => loadCatalogSections(subject, examType),
   })
+  const sections = useMemo(() => {
+    const done = new Map<string, number>()
+    for (const { catalog_tasks: task } of solutions) {
+      done.set(task.section_id, (done.get(task.section_id) ?? 0) + 1)
+    }
+    return (query.data ?? []).map(section => ({ ...section, completed_count: done.get(section.id) ?? 0 }))
+  }, [query.data, solutions])
 
   return {
-    sections: query.data ?? [],
+    sections,
     loading: query.isLoading,
     error: query.error instanceof Error ? query.error.message : query.error ? 'Не удалось загрузить каталог' : null,
   }
@@ -792,19 +803,44 @@ export function useCatalogSections(subject?: string, examType?: string, _retryKe
 
 type SectionHeader = Pick<CatalogSection, 'id' | 'title' | 'subject' | 'exam_number'>
 
-export function useCatalogSectionHeader(sectionId?: string, subject?: string, examType?: string, retryKey = 0) {
+export function useCatalogSectionHeader(sectionId?: string, subject?: string, examType?: string, retryKey = 0, view: CatalogViewMode = 'exam') {
   const { profile } = useAuthStore()
   const queryClient = useQueryClient()
-  const sectionsKey = catalogSectionsKey(profile?.id, subject, examType, 0, profile?.role)
+  const physicsTopics = view === 'physics-topics' && subject === 'Физика' && examType === 'ЕГЭ'
+  const sectionsKey = physicsTopics
+    ? getCatalogPhysicsQueryKeys(profile?.id).sections
+    : catalogSectionsKey(profile?.id, subject, examType, 0, profile?.role)
+  const physicsHeader = (id: string, title: string): SectionHeader => ({
+    id, title, subject: 'Физика', exam_number: null,
+  })
   const query = useQuery({
-    queryKey: ['catalog-section-header', profile?.id, profile?.role, sectionId, retryKey],
+    queryKey: ['catalog-section-header', profile?.id, profile?.role, sectionId, retryKey, view],
     enabled: Boolean(profile?.id && sectionId),
     staleTime: CATALOG_STRUCTURE_CACHE_MS,
-    initialData: () => retryKey === 0
-      ? queryClient.getQueryData<CatalogSection[]>(sectionsKey)?.find(section => section.id === sectionId)
-      : undefined,
+    initialData: () => {
+      if (retryKey !== 0) return undefined
+      if (!physicsTopics) return queryClient.getQueryData<CatalogSection[]>(sectionsKey)?.find(section => section.id === sectionId)
+      const group = queryClient.getQueryData<{ sections: CatalogTopic[] }>(sectionsKey)?.sections.find(section => section.id === sectionId)
+      return group ? physicsHeader(group.id, group.title) : undefined
+    },
     initialDataUpdatedAt: () => queryClient.getQueryState(sectionsKey)?.dataUpdatedAt,
     queryFn: async (): Promise<SectionHeader | null> => {
+      if (physicsTopics) {
+        const virtualNumber = /^physics-topics-section-(\d+)$/.exec(sectionId ?? '')?.[1]
+        if (virtualNumber) {
+          const title = AI_PHYSICS_SECTION_META[Number(virtualNumber)]
+          return title ? physicsHeader(sectionId!, title) : null
+        }
+        const { data, error } = await fetchCatalogTopicsWithPublishedFallback(published => {
+          let groups = db.from('catalog_topics').select('id,title')
+            .eq('id', sectionId).eq('subject', 'Физика').eq('exam_type', 'ЕГЭ')
+          if (published) groups = groups.eq('is_published', true)
+          return groups.limit(1)
+        })
+        if (error) throw new Error(error.message ?? 'Не удалось загрузить раздел')
+        const group = data?.[0] as Pick<CatalogTopic, 'id' | 'title'> | undefined
+        return group ? physicsHeader(group.id, group.title) : null
+      }
       // Видимость опубликованной строки уже ограничена подпиской в RLS.
       const { data, error } = await db.from('catalog_sections')
         .select('id,title,subject,exam_number').eq('id', sectionId).eq('is_published', true).maybeSingle()
@@ -822,6 +858,7 @@ export function useCatalogSectionHeader(sectionId?: string, subject?: string, ex
 
 export function useCatalogPhysicsTopicSections(enabled: boolean, _retryKey?: number) {
   const { profile } = useAuthStore()
+  const solutions = useVerifiedCatalogSolutions(enabled)
   const queryKey = getCatalogPhysicsQueryKeys(profile?.id, _retryKey)
   const query = useQuery({
     queryKey: queryKey.sections,
@@ -830,11 +867,25 @@ export function useCatalogPhysicsTopicSections(enabled: boolean, _retryKey?: num
     gcTime: PHYSICS_TOPICS_CACHE_MS * 6,
     queryFn: () => loadPhysicsTopicSections(profile!.id),
   })
+  const { sections, totalCompletedCount } = useMemo(() => {
+    const byTopic = verifiedTaskIdsByTopic(solutions, true)
+    const completed = new Set<string>()
+    const sections = (query.data?.sections ?? []).map(section => {
+      const group = new Set<string>()
+      const children = section.children?.map(topic => {
+        const ids = byTopic.get(topic.id)
+        ids?.forEach(id => { group.add(id); completed.add(id) })
+        return { ...topic, completed_count: ids?.size ?? 0 }
+      })
+      return { ...section, children, completed_count: group.size }
+    })
+    return { sections, totalCompletedCount: completed.size }
+  }, [query.data, solutions])
 
   return {
-    sections: enabled ? (query.data?.sections ?? []) : [],
+    sections: enabled ? sections : [],
     totalTaskCount: enabled ? (query.data?.totalTaskCount ?? 0) : 0,
-    totalCompletedCount: enabled ? (query.data?.totalCompletedCount ?? 0) : 0,
+    totalCompletedCount: enabled ? totalCompletedCount : 0,
     loading: enabled ? query.isLoading : false,
     error: enabled ? (query.error instanceof Error ? query.error.message : query.error ? 'Не удалось загрузить каталог' : null) : null,
   }
@@ -850,6 +901,7 @@ export function useCatalogTopics(
   examType?: string,
 ) {
   const { profile } = useAuthStore()
+  const solutions = useVerifiedCatalogSolutions(Boolean(sectionId))
   const isPhysicsTopicsView = view === 'physics-topics' && subject === 'Физика' && examType === 'ЕГЭ'
   const queryKey = getCatalogPhysicsQueryKeys(profile?.id, _retryKey, sectionId)
 
@@ -863,8 +915,7 @@ export function useCatalogTopics(
 
   // Обычный (экзаменационный) вид: один запрос вместо ~32 последовательных,
   // и через react-query — возврат в уже открытый раздел берётся из кэша,
-  // а не перезапрашивается заново. Прогресс входит в ту же RPC, поэтому
-  // ключ кэша обязан включать пользователя.
+  // а не перезапрашивается заново.
   const examTopicsQuery = useQuery({
     queryKey: ['catalog-section-topic-tree', profile?.id ?? 'anon', sectionId ?? 'none', _retryKey ?? 0] as const,
     enabled: Boolean(profile?.id && sectionId && !isPhysicsTopicsView),
@@ -873,18 +924,15 @@ export function useCatalogTopics(
     queryFn: () => loadSectionTopicTree(sectionId!),
   })
 
-  if (isPhysicsTopicsView) {
-    return {
-      topics: physicsTopicsQuery.data ?? [],
-      loading: physicsTopicsQuery.isLoading,
-      error: physicsTopicsQuery.error instanceof Error ? physicsTopicsQuery.error.message : physicsTopicsQuery.error ? 'Не удалось загрузить каталог' : null,
-    }
-  }
-
+  const query = isPhysicsTopicsView ? physicsTopicsQuery : examTopicsQuery
+  const topics = useMemo(() => {
+    const done = verifiedTaskIdsByTopic(solutions, isPhysicsTopicsView, sectionId)
+    return (query.data ?? []).map(topic => ({ ...topic, completed_count: done.get(topic.id)?.size ?? 0 }))
+  }, [query.data, sectionId, isPhysicsTopicsView, solutions])
   return {
-    topics: examTopicsQuery.data ?? [],
-    loading: examTopicsQuery.isLoading,
-    error: examTopicsQuery.error instanceof Error ? examTopicsQuery.error.message : examTopicsQuery.error ? 'Не удалось загрузить каталог' : null,
+    topics,
+    loading: query.isLoading,
+    error: query.error instanceof Error ? query.error.message : query.error ? 'Не удалось загрузить каталог' : null,
   }
 }
 
@@ -936,74 +984,36 @@ export type DirectionKey = typeof DIRECTIONS[number]['key']
 // ── Single task by id ────────────────────────────────────────────────────────
 
 export function useCatalogTask(taskId: string | undefined) {
-  const { profile } = useAuthStore()
-  const [task, setTask] = useState<(CatalogTask & { section?: CatalogSection; hasTopicAssigned?: boolean }) | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const profile = useAuthStore(s => s.profile)
+  const query = useQuery({
+    queryKey: ['catalog-task', profile?.id, profile?.role, taskId],
+    enabled: Boolean(profile?.id && taskId),
+    staleTime: CATALOG_STRUCTURE_CACHE_MS,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const { data, error } = await db.from('catalog_tasks')
+        .select(`${TASK_ROW_SELECT},${TASK_ASSETS_SELECT},section:catalog_sections(id,external_id,subject,exam_type,exam_number,title,position),links:catalog_task_topics(topic_id)`)
+        .eq('id', taskId)
+        .order('position', { referencedTable: 'assets' })
+        .limit(1, { referencedTable: 'links' })
+        .abortSignal(signal)
+        .single()
+      if (error || !data) throw new Error(error?.message ?? 'Задача не найдена')
 
-  useEffect(() => {
-    if (!profile || !taskId) return
-    let cancelled = false
-
-    async function load() {
-      setLoading(true)
-      setError(null)
-      try {
-        const { data: t, error: e1 } = await db
-          .from('catalog_tasks')
-          .select(`${TASK_ROW_SELECT}, is_published`)
-          .eq('id', taskId)
-          .single()
-        if (e1 || cancelled) { if (!cancelled) setError(e1?.message ?? 'Задача не найдена'); setLoading(false); return }
-        const row = t as CatalogTask
-        const texts = await fetchCatalogTaskTexts([row.id])
-        if (cancelled) return
-        const withTexts = applyTaskTexts(row, texts.get(row.id))
-
-        // Section
-        const { data: sec, error: sectionError } = await db.from('catalog_sections').select('*').eq('id', t.section_id).single()
-        if (sectionError || cancelled) { if (!cancelled) setError(sectionError?.message ?? 'Не удалось загрузить каталог'); setLoading(false); return }
-
-        // Assets
-        const allAssets: (CatalogTaskAsset & { task_id: string })[] = []
-        for (let from = 0; ; from += 1000) {
-          const { data: page, error: assetsError } = await db
-            .from('catalog_task_assets')
-            .select('id, task_id, tex_session_id, kind, storage_path, alt, position')
-            .eq('task_id', taskId)
-            .order('position')
-            .range(from, from + 999)
-          if (assetsError || cancelled) { if (!cancelled) setError(assetsError?.message ?? 'Не удалось загрузить каталог'); setLoading(false); return }
-          if (!page || page.length === 0) break
-          allAssets.push(...page)
-          if (page.length < 1000) break
-        }
-
-        // Does this task have a topic?
-        const { data: topicLink, error: topicLinkError } = await db
-          .from('catalog_task_topics')
-          .select('topic_id')
-          .eq('task_id', taskId)
-          .limit(1)
-        if (topicLinkError || cancelled) { if (!cancelled) setError(topicLinkError?.message ?? 'Не удалось загрузить каталог'); setLoading(false); return }
-
-        if (!cancelled) {
-          setTask({ ...withTexts, section: sec ?? undefined, assets: allAssets, hasTopicAssigned: (topicLink ?? []).length > 0 })
-          setLoading(false)
-        }
-      } catch (e) {
-        if (!cancelled) {
-          setError(e instanceof Error ? e.message : 'Не удалось загрузить каталог')
-          setLoading(false)
-        }
-      }
-    }
-
-    load()
-    return () => { cancelled = true }
-  }, [profile, taskId])
-
-  return { task, loading, error }
+      const { links, ...task } = data as TaskWithLinks
+      if (!task.section) throw new Error('Не удалось загрузить раздел задачи')
+      const [texts, assets] = await Promise.all([
+        fetchCatalogTaskTexts([task.id]),
+        loadCompleteTaskAssets(task),
+      ])
+      return { ...applyTaskTexts(task, texts.get(task.id)), assets, hasTopicAssigned: Boolean(links?.length) }
+    },
+  })
+  return {
+    task: query.data ?? null,
+    loading: query.isPending && Boolean(taskId),
+    error: query.error instanceof Error ? query.error.message : null,
+  }
 }
 
 // ── Batch-load tasks by explicit ID list (for CollectionDetailPage) ───────────
@@ -1104,7 +1114,42 @@ export interface CatalogSearchResult extends CatalogTask {
   hasTopicAssigned?: boolean
 }
 
-export function useCatalogSearch(query: string, sectionId: string | undefined, enabled = true) {
+export const CATALOG_TASK_ID_LIMIT = 100
+
+export function parseCatalogTaskIds(query: string): number[] | null {
+  const tokens = query.trim().replace(/([#№])\s+(?=\d)/g, '$1').split(/[\s,;]+/).filter(Boolean)
+  if (!tokens.length || tokens.some(token => !/^[#№]?\d+$/.test(token))) return null
+  const ids = tokens.map(token => Number(token.replace(/^[#№]/, '')))
+  if (ids.some(id => !Number.isInteger(id) || id < 1 || id > 2_147_483_647)) return null
+  return [...new Set(ids)]
+}
+
+export function useCatalogTaskIdSearch(ids: number[], subject: string, examType: string) {
+  const { profile } = useAuthStore()
+  return useQuery({
+    queryKey: ['catalog-task-id-search', profile?.id, profile?.role, subject, examType, ids],
+    enabled: Boolean(profile?.id && ids.length && ids.length <= CATALOG_TASK_ID_LIMIT),
+    staleTime: CATALOG_STRUCTURE_CACHE_MS,
+    queryFn: async ({ signal }) => {
+      const { data, error } = await db.from('catalog_tasks')
+        .select(`${TASK_ROW_SELECT},${TASK_ASSETS_SELECT}`)
+        .eq('subject', subject)
+        .eq('exam_type', examType)
+        .eq('is_published', true)
+        .in('external_id', ids)
+        .order('position', { referencedTable: 'assets' })
+        .abortSignal(signal)
+      if (error) throw new Error(error.message ?? 'Не удалось найти задания')
+      const byId = new Map(((data ?? []) as CatalogTask[]).map(task => [task.external_id, task]))
+      return ids.flatMap(id => {
+        const task = byId.get(id)
+        return task ? [applyTaskTexts(task, undefined)] : []
+      })
+    },
+  })
+}
+
+export function useCatalogSearch(query: string, sectionId: string | undefined, enabled = true, { summaryOnly = false } = {}) {
   const { profile } = useAuthStore()
   const [results, setResults] = useState<CatalogSearchResult[]>([])
   const [loading, setLoading] = useState(false)
@@ -1119,75 +1164,62 @@ export function useCatalogSearch(query: string, sectionId: string | undefined, e
       setLoading(true)
       setError(null)
       try {
-        // Numeric query → search by external_id first
-        const isNum = /^\d+$/.test(q)
-        let data: Array<Pick<CatalogTask, 'id' | 'external_id' | 'section_id'>> | null = null
-        let err = null
-
-        if (isNum) {
-          const res = await db
-            .from('catalog_tasks')
-            .select('id, external_id, section_id')
+        const makeQuery = () => {
+          let request = db.from('catalog_tasks')
+            .select(`${TASK_ROW_SELECT},links:catalog_task_topics(topic_id)${summaryOnly ? '' : `,${TASK_ASSETS_SELECT}`}`)
             .eq('section_id', sectionId)
-            .eq('external_id', parseInt(q, 10))
             .eq('is_published', true)
-            .limit(20)
-          data = res.data; err = res.error
+            .limit(1, { referencedTable: 'links' })
+          if (!summaryOnly) request = request.order('position', { referencedTable: 'assets' })
+          return request
         }
 
-        // Text search (ilike on plain-text rendering not possible without RPC — use HTML)
-        if (!isNum || !data?.length) {
-          const res = await db
-            .from('catalog_tasks')
-            .select('id, external_id, section_id')
-            .eq('section_id', sectionId)
-            .eq('is_published', true)
+        const ids = parseCatalogTaskIds(q)
+        let data: TaskWithLinks[] | null = null
+        let err = null
+
+        if (ids) {
+          if (ids.length > CATALOG_TASK_ID_LIMIT) throw new Error(`За один раз можно искать до ${CATALOG_TASK_ID_LIMIT} ID.`)
+          const res = await makeQuery().in('external_id', ids)
+          const byId = new Map(((res.data ?? []) as TaskWithLinks[]).map(task => [task.external_id, task]))
+          data = ids.flatMap(id => {
+            const task = byId.get(id)
+            return task ? [task] : []
+          })
+          err = res.error
+        }
+
+        // Preserve the text fallback for a single bare number inside a section.
+        if (!ids || (/^\d+$/.test(q) && !err && !data?.length)) {
+          const res = await makeQuery()
             .ilike('statement_html', `%${q}%`)
             .order('position')
             .limit(50)
           if (!err) { data = res.data; err = res.error }
         }
 
-        if (err || cancelled) { if (!cancelled) setError(err?.message ?? 'Не удалось загрузить каталог'); setLoading(false); return }
+        if (cancelled) return
+        if (err) throw new Error(err.message ?? 'Не удалось загрузить каталог')
 
         const rows = data ?? []
-        const taskIds = rows.map(row => row.id)
-        const tasksData = await fetchTasksByIds(taskIds)
-        if (cancelled) return
-
-        const allAssets = await fetchCatalogAssetsByTaskIds(taskIds)
-        if (cancelled) return
-
-
-        const assetsByTask: Record<string, CatalogTaskAsset[]> = {}
-        for (const asset of allAssets) {
-          if (!assetsByTask[asset.task_id]) assetsByTask[asset.task_id] = []
-          assetsByTask[asset.task_id].push(asset)
+        if (summaryOnly) {
+          setResults(rows.map(({ links, ...task }) => ({
+            ...applyTaskTexts(task, undefined),
+            hasTopicAssigned: Boolean(links?.length),
+          })))
+          setLoading(false)
+          return
         }
-
-        // Check which tasks have a topic (for admin marker)
-        const linkedSet = new Set<string>()
-        for (let i = 0; i < taskIds.length; i += 50) {
-          const { data: links, error: linksError } = await db
-            .from('catalog_task_topics')
-            .select('task_id')
-            .in('task_id', taskIds.slice(i, i + 50))
-          if (linksError || cancelled) { if (!cancelled) setError(linksError?.message ?? 'Не удалось загрузить каталог'); setLoading(false); return }
-          for (const l of links ?? []) linkedSet.add(l.task_id)
-        }
-
+        const [texts, assets] = await Promise.all([
+          fetchCatalogTaskTexts(rows.map(row => row.id)),
+          Promise.all(rows.map(loadCompleteTaskAssets)),
+        ])
         if (!cancelled) {
-          const taskMap = new Map(tasksData.map(task => [task.id, task]))
-          setResults(
-            taskIds
-              .map(id => taskMap.get(id))
-              .filter((task): task is CatalogTask => !!task)
-              .map(task => ({
-                ...task,
-                assets: assetsByTask[task.id] ?? [],
-                hasTopicAssigned: linkedSet.has(task.id),
-              }))
-          )
+          setResults(rows.map(({ links, ...task }, index) => ({
+            ...applyTaskTexts(task, texts.get(task.id)),
+            assets: assets[index],
+            hasTopicAssigned: Boolean(links?.length),
+          })))
           setLoading(false)
         }
       } catch (e) {
@@ -1200,7 +1232,7 @@ export function useCatalogSearch(query: string, sectionId: string | undefined, e
 
     const timer = setTimeout(search, 300)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [enabled, profile, query, sectionId])
+  }, [enabled, profile, query, sectionId, summaryOnly])
 
   return { results, loading, error }
 }
@@ -1226,11 +1258,12 @@ async function loadTopicTaskIndex(topicId: string, userId: string, view: Catalog
   // задач и иллюстрации запрашиваются отдельно только для видимых порций.
   const rows = await fetchAllPagedRows<TopicTaskIndexRow>((from, to) => {
     let query = db.from('catalog_tasks')
-      .select('id,position,external_id,difficulty,links:catalog_task_topics!inner(topic_id),completed:catalog_task_progress(task_id)')
+      .select('id,position,external_id,difficulty,links:catalog_task_topics!inner(topic_id),completed:catalog_task_attempts(task_id)')
       .eq('is_published', true)
       .eq('links.topic_id', topicId)
-      .eq('completed.user_id', userId)
-      .eq('completed.is_completed', true)
+      .eq('completed.profile_id', userId)
+      .eq('completed.verdict', 'correct')
+      .limit(1, { referencedTable: 'completed' })
       .order('position')
       .order('id')
     if (view === 'physics-topics') query = query.eq('links.source', AI_PHYSICS_SOURCE).eq('links.is_primary', true)
@@ -1250,7 +1283,7 @@ async function loadTopicTaskIndex(topicId: string, userId: string, view: Catalog
 async function loadTopicTaskPage(ids: string[], signal: AbortSignal): Promise<CatalogTask[]> {
   const [rows, texts] = await Promise.all([
     db.from('catalog_tasks')
-      .select(`${TASK_ROW_SELECT},assets:catalog_task_assets(id,tex_session_id,kind,storage_path,alt,position)`)
+      .select(`${TASK_ROW_SELECT},${TASK_ASSETS_SELECT}`)
       .eq('is_published', true)
       .in('id', ids)
       .order('position', { referencedTable: 'assets' })
@@ -1263,7 +1296,7 @@ async function loadTopicTaskPage(ids: string[], signal: AbortSignal): Promise<Ca
 
 export function useCatalogTopicTasks(topicId: string | undefined, options: TopicTaskOptions) {
   const { profile } = useAuthStore()
-  const queryClient = useQueryClient()
+  const syncCompletion = useCatalogCompletionSync()
   const { view, retryKey, filter, difficulties, pageSize, visibleCount } = options
   const userId = profile?.id
   const key = ['catalog-topic-task-index', userId, topicId, view, retryKey, profile?.role] as const
@@ -1287,28 +1320,6 @@ export function useCatalogTopicTasks(topicId: string | undefined, options: Topic
     })),
   })
 
-  const syncCompletion = (taskId: string, done: boolean) => {
-    if (!userId) return
-    // Одна задача может встречаться в нескольких темах.
-    queryClient.setQueriesData<TopicTaskIndexEntry[]>({ queryKey: ['catalog-topic-task-index', userId] }, rows =>
-      rows?.map(task => task.id === taskId ? { ...task, done } : task),
-    )
-    void queryClient.invalidateQueries({ queryKey: ['catalog-sections', userId], refetchType: 'none' })
-    void queryClient.invalidateQueries({ queryKey: ['catalog-section-topic-tree', userId] })
-    void queryClient.invalidateQueries({ queryKey: ['catalog-physics-section-topics', userId] })
-    void queryClient.invalidateQueries({ queryKey: ['catalog-physics-topic-sections', userId], refetchType: 'none' })
-  }
-
-  const toggleComplete = async (taskId: string, currentlyDone: boolean) => {
-    if (!userId) return
-    const query = db.from('catalog_task_progress')
-    const { error } = currentlyDone
-      ? await query.delete().eq('user_id', userId).eq('task_id', taskId)
-      : await query.upsert({ user_id: userId, task_id: taskId, is_completed: true, completed_at: new Date().toISOString() })
-    if (error) throw new Error(error.message ?? 'Не удалось сохранить отметку')
-    syncCompletion(taskId, !currentlyDone)
-  }
-
   const loadedTasks = new Map(pages.flatMap(page => (page.data ?? []).map(task => [task.id, task] as const)))
   const tasks = visible.flatMap(row => {
     const task = loadedTasks.get(row.id)
@@ -1324,7 +1335,19 @@ export function useCatalogTopicTasks(topicId: string | undefined, options: Topic
     doneCount: index.data?.filter(task => task.done).length ?? 0,
     filteredCount: filtered.length,
     syncCompletion,
-    toggleComplete,
+  }
+}
+
+export function useCatalogCompletionSync() {
+  const { profile } = useAuthStore()
+  const queryClient = useQueryClient()
+  return (taskId: string) => {
+    if (!profile?.id) return
+    // Одна задача может встречаться в нескольких темах.
+    queryClient.setQueriesData<TopicTaskIndexEntry[]>({ queryKey: ['catalog-topic-task-index', profile.id] }, rows =>
+      rows?.map(task => task.id === taskId ? { ...task, done: true } : task),
+    )
+    void queryClient.invalidateQueries({ queryKey: ['catalog-verified-solutions', profile.id] })
   }
 }
 
@@ -1336,12 +1359,11 @@ export function useCatalogTasks(topicId: string | undefined, _retryKey?: number,
     enabled: Boolean(profile?.id && topicId && view === 'physics-topics'),
     staleTime: PHYSICS_TOPICS_CACHE_MS,
     gcTime: PHYSICS_TOPICS_CACHE_MS * 6,
-    queryFn: () => loadPhysicsTopicTasks(topicId!, profile!.id),
+    queryFn: () => loadPhysicsTopicTasks(topicId!),
   })
   const [tasks, setTasks] = useState<CatalogTask[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [completedIds, setCompletedIds] = useState<Set<string>>(new Set())
 
   useEffect(() => {
     if (!profile || !topicId) return
@@ -1353,7 +1375,7 @@ export function useCatalogTasks(topicId: string | undefined, _retryKey?: number,
       setError(null)
       try {
         // Paginated fetch — guard against topics that could exceed 1000 tasks
-        const taskIds = await fetchAllTopicTaskIds(topicId!, view === 'physics-topics' ? AI_PHYSICS_SOURCE : undefined)
+        const taskIds = await fetchAllTopicTaskIds(topicId!)
         if (!taskIds.length) { if (!cancelled) { setTasks([]); setLoading(false) } return }
 
         const tasksData = await fetchTasksByIds(taskIds)
@@ -1361,37 +1383,20 @@ export function useCatalogTasks(topicId: string | undefined, _retryKey?: number,
 
         const allAssets = await fetchCatalogAssetsByTaskIds(taskIds)
         if (cancelled) return
-        const assetsData = allAssets
-
-
-        const progressData = await fetchCompletedTaskRowsForUserByTaskIds(profile!.id, taskIds)
-        if (cancelled) return
-
         const assetsByTask: Record<string, CatalogTaskAsset[]> = {}
-        for (const a of assetsData ?? []) {
+        for (const a of allAssets) {
           const aid = (a as CatalogTaskAsset & { task_id: string }).task_id
           if (!assetsByTask[aid]) assetsByTask[aid] = []
           assetsByTask[aid].push(a as CatalogTaskAsset)
         }
 
-        const done = new Set<string>(progressData.map((p: { task_id: string }) => p.task_id))
-        setCompletedIds(done)
         const enrichedTasks = tasksData.map((t: CatalogTask) => ({
           ...t,
           difficulty: t.difficulty ?? null,
           assets:       assetsByTask[t.id] ?? [],
-          is_completed: done.has(t.id),
         }))
 
-        const sortedTasks = view === 'physics-topics'
-          ? [...enrichedTasks].sort((a, b) =>
-              getPhysicsDifficultyOrder(a.difficulty) - getPhysicsDifficultyOrder(b.difficulty)
-              || a.position - b.position
-              || a.external_id - b.external_id
-            )
-          : enrichedTasks
-
-        setTasks(sortedTasks)
+        setTasks(enrichedTasks)
         setLoading(false)
       } catch (e) {
         if (!cancelled) {
@@ -1405,48 +1410,15 @@ export function useCatalogTasks(topicId: string | undefined, _retryKey?: number,
     return () => { cancelled = true }
   }, [profile, topicId, _retryKey, view])
 
-  useEffect(() => {
-    if (view !== 'physics-topics') return
-    setCompletedIds(physicsTasksQuery.data?.completedIds ?? new Set())
-  }, [view, physicsTasksQuery.data])
-
-  // Toggle completion
-  const toggleComplete = useCallback(async (taskId: string, currentlyDone: boolean) => {
-    if (!profile) return
-
-    if (currentlyDone) {
-      await db
-        .from('catalog_task_progress')
-        .delete()
-        .eq('user_id', profile.id)
-        .eq('task_id', taskId)
-    } else {
-      await db
-        .from('catalog_task_progress')
-        .upsert({ user_id: profile.id, task_id: taskId, is_completed: true, completed_at: new Date().toISOString() })
-    }
-
-    setTasks(prev => prev.map(t =>
-      t.id === taskId ? { ...t, is_completed: !currentlyDone } : t
-    ))
-    setCompletedIds(prev => {
-      const next = new Set(prev)
-      if (currentlyDone) next.delete(taskId); else next.add(taskId)
-      return next
-    })
-  }, [profile])
-
   if (view === 'physics-topics') {
     return {
-      tasks: physicsTasksQuery.data?.tasks ?? [],
+      tasks: physicsTasksQuery.data ?? [],
       loading: physicsTasksQuery.isLoading,
       error: physicsTasksQuery.error instanceof Error ? physicsTasksQuery.error.message : physicsTasksQuery.error ? 'Не удалось загрузить каталог' : null,
-      completedIds,
-      toggleComplete,
     }
   }
 
-  return { tasks, loading, error, completedIds, toggleComplete }
+  return { tasks, loading, error }
 }
 
 async function loadCatalogTaskTopicLinks(taskId: string): Promise<CatalogTaskTopicLink[]> {

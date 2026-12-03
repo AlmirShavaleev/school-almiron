@@ -38,14 +38,14 @@ function StudentCatalogDirections() {
 
 function DirectionLinks({ directions }: { directions: typeof EGE_DIRECTIONS }) {
   return (
-    <nav aria-label="Направления каталога" className="flex flex-wrap gap-2.5">
+    <nav aria-label="Направления каталога" className="grid max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
       {directions.map(direction => (
         <Link
           key={direction.key}
           to={`/catalog?subject=${direction.subjectSlug}&exam=${direction.examSlug}`}
-          className="inline-flex min-h-11 items-center gap-2 rounded-full border border-graphite-200 bg-white px-4 py-2 text-sm font-semibold text-graphite-950 transition-colors hover:border-primary-400 hover:text-primary-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+          className="flex min-h-[72px] items-center justify-between gap-4 rounded-2xl border border-graphite-200 bg-white px-5 py-4 text-lg font-semibold text-graphite-950 transition-colors hover:border-primary-400 hover:text-primary-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 sm:min-h-[88px] sm:px-6 sm:text-xl"
         >
-          {direction.label} <ChevronRight size={16} className="text-primary-600" aria-hidden />
+          {direction.label} <ChevronRight size={22} className="shrink-0 text-primary-600" aria-hidden />
         </Link>
       ))}
     </nav>

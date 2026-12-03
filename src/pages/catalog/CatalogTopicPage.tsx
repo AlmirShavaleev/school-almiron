@@ -5,15 +5,14 @@ import { CatalogLockedNotice } from '@/components/catalog/CatalogLockedNotice'
 import { ChevronLeft, CheckCircle2, BookOpen, AlertCircle, RefreshCw, Sparkles, ChevronDown } from 'lucide-react'
 import { useAuthStore } from '@/store/authStore'
 
-import { useCatalogTopicTasks, useCatalogTopics, useCatalogSectionHeader, useCatalogPhysicsTopicSections, SUBJECT_SLUGS, type CatalogTask, type CatalogViewMode } from '@/hooks/useCatalog'
-import { AddToCartButton } from '@/components/catalog/AddToCartButton'
-import { CartBadge } from '@/components/catalog/CartBadge'
+import { useCatalogTopicTasks, useCatalogTopics, useCatalogSectionHeader, SUBJECT_SLUGS, type CatalogTask, type CatalogViewMode } from '@/hooks/useCatalog'
+import { AttachTaskButton } from '@/components/catalog/AttachTaskButton'
 import { PhysicsTopicEditorButton } from '@/components/catalog/PhysicsTopicEditorButton'
 import { TaskDisplayCard, type TaskPracticeProps } from '@/components/catalog/TaskDisplayCard'
-import { CatalogNumberProgress } from '@/components/catalog/CatalogNumberProgress'
 import { useCatalogPractice } from '@/hooks/useCatalogPractice'
 import type { PhysicsDifficulty } from '@/lib/physicsDifficulty'
-import { toast } from '@/store/toastStore'
+import { useAttachTargetStore } from '@/store/attachStore'
+import { CatalogPrintAction } from '@/components/catalog/CatalogPrintAction'
 
 const PAGE_SIZE = 25
 
@@ -26,6 +25,7 @@ type DifficultyFilter = PhysicsDifficulty
 export function CatalogTopicPage() {
   const { sectionId, topicId } = useParams<{ sectionId: string; topicId: string }>()
   const profile = useAuthStore(state => state.profile)
+  const attachingToLesson = useAttachTargetStore(s => s.target !== null) && !!profile && profile.role !== 'student'
   const [searchParams, setSearchParams] = useSearchParams()
   const filter = (searchParams.get('filter') as Filter) ?? 'all'
   const view = (searchParams.get('view') as CatalogViewMode | null) ?? 'exam'
@@ -38,17 +38,15 @@ export function CatalogTopicPage() {
   const isPhysicsTopicsView = subjectSlugParam === 'physics' && examSlug === 'ege' && view === 'physics-topics'
   const canEditPhysicsTopics = isPhysicsTopicsView && !!profile?.role && ['admin', 'owner'].includes(profile.role)
 
-  const { sections: aiSections } = useCatalogPhysicsTopicSections(isPhysicsTopicsView, retryKey)
-  const { section: examSection, locked: sectionLocked, error: sectionError } = useCatalogSectionHeader(
-    isPhysicsTopicsView ? undefined : sectionId, subjectLabel, examLabel, retryKey,
+  const { section, locked: sectionLocked, error: sectionError } = useCatalogSectionHeader(
+    sectionId, subjectLabel, examLabel, retryKey, view,
   )
-  const aiSection = aiSections.find(s => s.id === sectionId)
   const { topics, error: topicsError } = useCatalogTopics(sectionId, retryKey, view, subjectLabel, examLabel)
 
   const topic   = topics.find(t => t.id === topicId)
-  const sectionTitle = aiSection?.title ?? examSection?.title ?? 'Раздел'
+  const sectionTitle = section?.title ?? 'Раздел'
   const subjectSlug = searchParams.get('subject')
-    ?? (examSection ? (SUBJECT_SLUGS[examSection.subject] ?? 'math') : 'math')
+    ?? (section ? (SUBJECT_SLUGS[section.subject] ?? 'math') : 'math')
   const viewSuffix = view === 'physics-topics' ? '&view=physics-topics' : ''
 
   const setFilter = (f: Filter) => setSearchParams(prev => {
@@ -63,7 +61,7 @@ export function CatalogTopicPage() {
   const visibleCount = pagination.key === pageKey ? pagination.count : PAGE_SIZE
   const {
     tasks: visibleTasks, totalCount, doneCount, filteredCount, loading, loadingMore, error,
-    toggleComplete, syncCompletion,
+    syncCompletion,
   } = useCatalogTopicTasks(sectionLocked ? undefined : topicId, {
     view, retryKey, filter, difficulties: difficultyFilter, pageSize: PAGE_SIZE, visibleCount,
   })
@@ -72,18 +70,17 @@ export function CatalogTopicPage() {
   // §256. Ученик проверяет ответ прямо в карточке; персоналу — как прежде.
   const isStudent = profile?.role === 'student'
   const practiceIds = useMemo(() => visibleTasks.slice(0, PRACTICE_IDS_MAX).map(t => t.id), [visibleTasks])
-  const practice = useCatalogPractice(sectionId, practiceIds, isStudent && !loading)
-  const practiceFor = (taskId: string): TaskPracticeProps | undefined => (
+  const practice = useCatalogPractice(practiceIds, isStudent && !loading && !sectionLocked)
+  const practiceFor = (task: CatalogTask): TaskPracticeProps | undefined => (
     practice.state
       ? {
-          state: practice.state.tasks[taskId],
+          state: practice.state.tasks[task.id],
           onCheck: async answer => {
-            const out = await practice.check(taskId, answer)
-            const task = visibleTasks.find(item => item.id === taskId)
-            if (out.result?.verdict === 'correct' && task && !task.is_completed) syncCompletion(taskId, true)
+            const out = await practice.check(task.id, answer)
+            if (out.result?.verdict === 'correct' && !task.is_completed) syncCompletion(task.id)
             return out
           },
-          onReveal: () => practice.reveal(taskId),
+          onReveal: () => practice.reveal(task.id),
         }
       : undefined
   )
@@ -159,9 +156,6 @@ export function CatalogTopicPage() {
               <p className="mt-1 text-sm text-slate-500">Раздел: {sectionTitle}</p>
             </div>
 
-            {practice.state?.number && practice.state.rules && (
-              <CatalogNumberProgress className="mt-4" number={practice.state.number} rules={practice.state.rules} />
-            )}
 
             {totalCount > 0 && (
               <div className="mt-4 rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200/80">
@@ -255,20 +249,28 @@ export function CatalogTopicPage() {
               <EmptyState filter={filter} hasDifficultyFilter={difficultyFilter.size > 0} />
             ) : (
               <div className="space-y-4">
+                {!attachingToLesson && visibleTasks.length > 0 && (
+                  <CatalogPrintAction
+                    key={pageKey}
+                    tasks={visibleTasks}
+                    title={topic?.title ?? sectionTitle}
+                    subject={subjectLabel}
+                    examType={examLabel}
+                    filteredCount={filteredCount}
+                  />
+                )}
                 {visibleTasks.map((task, idx) => (
                   <TaskCard
                     key={task.id}
                     task={task}
                     number={idx + 1}
-                    practice={practiceFor(task.id)}
-                    onToggle={() => {
-                      void toggleComplete(task.id, !!task.is_completed).catch(() => toast.error('Не удалось сохранить отметку'))
-                    }}
+                    practice={practiceFor(task)}
                     canEditPhysicsTopics={canEditPhysicsTopics}
+                    attachingToLesson={attachingToLesson}
                     topicId={topicId}
                     sectionId={sectionId}
                     retryKey={retryKey}
-                    examNumber={examSection?.exam_number ?? null}
+                    examNumber={section?.exam_number ?? null}
                   />
                 ))}
                 {(hasMore || loadingMore) && (
@@ -287,7 +289,6 @@ export function CatalogTopicPage() {
         </section>
       </div>
 
-      <CartBadge />
     </div>
   )
 }
@@ -529,8 +530,8 @@ function TaskCard({
   task,
   number,
   practice,
-  onToggle,
   canEditPhysicsTopics,
+  attachingToLesson,
   topicId,
   sectionId,
   retryKey,
@@ -539,8 +540,8 @@ function TaskCard({
   task: CatalogTask
   number: number
   practice?: TaskPracticeProps
-  onToggle: () => void
   canEditPhysicsTopics: boolean
+  attachingToLesson: boolean
   topicId?: string
   sectionId?: string
   retryKey?: number
@@ -553,14 +554,13 @@ function TaskCard({
       number={number}
       examNumber={examNumber}
       practice={practice}
-      onToggle={onToggle}
       completed={task.is_completed}
       extraActions={
         <>
-          <AddToCartButton taskId={task.id} />
+          {attachingToLesson && <AttachTaskButton taskId={task.id} />}
           {canEditPhysicsTopics && (
             <PhysicsTopicEditorButton
-              task={task}
+              taskId={task.id}
               topicId={topicId}
               sectionId={sectionId}
               retryKey={retryKey}

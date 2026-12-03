@@ -27,6 +27,7 @@ vi.mock('@/hooks/useCatalog', async (orig) => ({
   useCatalogSearch: (...a: unknown[]) => mocks.useCatalogSearch(...a),
   useCatalogTopicTasks: (...a: unknown[]) => mocks.useCatalogTopicTasks(...a),
   useCatalogTask: (...a: unknown[]) => mocks.useCatalogTask(...a),
+  useCatalogCompletionSync: () => vi.fn(),
 }))
 vi.mock('@/lib/catalogLock', async (orig) => ({
   ...(await orig<object>()),

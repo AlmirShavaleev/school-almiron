@@ -4,7 +4,7 @@ import { TaskAnswerCheck } from '../TaskAnswerCheck'
 
 describe('§267 минус в поле ответа (iPhone)', () => {
   it('кнопка ± ставит и убирает минус, ответ уходит с минусом', async () => {
-    const onCheck = vi.fn().mockResolvedValue({ error: 'x', result: null, change: null })
+    const onCheck = vi.fn().mockResolvedValue({ error: 'x', result: null })
     render(<TaskAnswerCheck taskId="t1" state={undefined} onCheck={onCheck} />)
     const input = screen.getByTestId('task-answer-input') as HTMLInputElement
     fireEvent.change(input, { target: { value: '0,6' } })

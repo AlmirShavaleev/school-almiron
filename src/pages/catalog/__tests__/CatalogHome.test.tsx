@@ -7,11 +7,12 @@ import { CatalogPage } from '@/pages/catalog/CatalogPage'
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
+  from: vi.fn(),
   profile: { id: 'catalog-user', role: 'teacher' },
   useCatalogSections: vi.fn(() => ({ sections: [], loading: false, error: null })),
 }))
 
-vi.mock('@/lib/supabase', () => ({ supabase: { rpc: mocks.rpc } }))
+vi.mock('@/lib/supabase', () => ({ supabase: { rpc: mocks.rpc, from: mocks.from } }))
 vi.mock('@/store/authStore', () => ({
   useAuthStore: (selector?: (state: { profile: typeof mocks.profile }) => unknown) => {
     const state = { profile: mocks.profile }
@@ -37,11 +38,47 @@ function renderCatalog(url = '/catalog') {
 
 beforeEach(() => {
   mocks.rpc.mockReset()
+  mocks.from.mockReset()
   mocks.useCatalogSections.mockClear()
   mocks.profile.role = 'teacher'
 })
 
 describe('Вход в каталог заданий', () => {
+  it('одним запросом получает условия и картинки, показывает найденное в порядке ввода и предлагает PDF', async () => {
+    const request = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      in: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      abortSignal: vi.fn().mockResolvedValue({ data: [
+        { id: 'task-a', external_id: 16661, statement_html: `<p>${'Текст условия. '.repeat(15)}</p><p>Укажите ответ в метрах.</p>` },
+        { id: 'task-b', external_id: 167210, statement_html: '<!--md-->Найдите $x$.\n\n![Схема](fig:graph.svg)' },
+      ], error: null }),
+    }
+    mocks.from.mockReturnValue(request)
+    renderCatalog('/catalog?subject=physics&exam=ege')
+
+    const input = screen.getByTestId('section-filter-input')
+    fireEvent.change(input, { target: { value: '167210, 16661; 555555, #16661' } })
+    expect(mocks.from).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }))
+
+    const results = await screen.findByRole('region', { name: 'Результаты поиска заданий' })
+    expect(mocks.from).toHaveBeenCalledExactlyOnceWith('catalog_tasks')
+    expect(request.eq.mock.calls).toEqual([['subject', 'Физика'], ['exam_type', 'ЕГЭ'], ['is_published', true]])
+    expect(request.in).toHaveBeenCalledExactlyOnceWith('external_id', [167210, 16661, 555555])
+    expect(request.select.mock.calls[0][0]).toContain('assets:catalog_task_assets')
+    expect(within(results).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+      '/catalog/task/task-b?subject=physics&exam=ege',
+      '/catalog/task/task-a?subject=physics&exam=ege',
+    ])
+    expect(results.querySelector('.katex, .catalog-math-pending')).toBeInTheDocument()
+    expect(within(results).getByRole('img', { name: 'Схема' })).toHaveAttribute('src', expect.stringContaining('/graph.svg'))
+    expect(within(results).getByText('Укажите ответ в метрах.')).toBeVisible()
+    expect(within(results).getByRole('button', { name: 'Сформировать PDF' })).toBeVisible()
+    expect(within(results).getByText('Не найдены в этом каталоге: 555555')).toBeVisible()
+  })
+
   it('сразу показывает персоналу оба направления ЕГЭ без запросов', async () => {
     renderCatalog()
 

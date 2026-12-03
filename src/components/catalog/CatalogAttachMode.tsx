@@ -4,14 +4,13 @@ import { ListPlus, X, Loader2 } from 'lucide-react'
 import { useAttachSelectionStore, useAttachTargetStore, leaveAttachMode } from '@/store/attachStore'
 import { useAttachTasksToTopic, fetchAttachTarget, type AttachPreview } from '@/hooks/useTopicTaskAttach'
 import { toast } from '@/store/toastStore'
+import { FAB_SLOT } from '@/lib/floatingStack'
 
 /**
  * Режим подбора задач к уроку поверх каталога (§164).
  *
- * Обёртка маршрутов каталога, а не правка его страниц: каталог показывает свои
- * задачи как показывал, а режим добавляет сверху полосу «кому подбираем» и
- * меняет подпись на плавающей кнопке. Всё, что каталог про это знает, —
- * `useActiveSelection` в кнопке «В подборку».
+ * Обёртка маршрутов каталога показывает контекст урока и кнопку
+ * прикрепления выбранных задач.
  */
 export function CatalogAttachMode() {
   useSeedTargetFromUrl()
@@ -106,11 +105,6 @@ function AttachContextBar() {
   )
 }
 
-/**
- * Та же кнопка в том же углу, что и «Подборка · N», — другой подписью и другим
- * действием. Слот из `board/007` (§153) в `main` ещё не слит; когда приедет,
- * кнопка переедет в него одной правкой класса.
- */
 function AttachFab() {
   const target = useAttachTargetStore(s => s.target)
   const items  = useAttachSelectionStore(s => s.items)
@@ -124,9 +118,9 @@ function AttachFab() {
         type="button"
         data-testid="attach-fab"
         onClick={() => setConfirming(true)}
-        className="fixed bottom-6 right-6 z-40 flex items-center gap-2.5
+        className={`${FAB_SLOT.attach} flex items-center gap-2.5
           bg-amber-600 text-white px-4 py-2.5 rounded-full shadow-lg
-          hover:bg-amber-700 transition-colors"
+          hover:bg-amber-700 transition-colors`}
         aria-label={`Прикрепить к теме — ${items.length} заданий`}
       >
         <ListPlus size={18} />

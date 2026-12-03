@@ -1,22 +1,23 @@
 import { useMemo, useState } from 'react'
 import { Loader2, PencilLine, Search, Star, X } from 'lucide-react'
-import { useCatalogPhysicsTaskTopicEditor, type CatalogTask } from '@/hooks/useCatalog'
+import { useCatalogPhysicsTaskTopicEditor } from '@/hooks/useCatalog'
 
 interface PhysicsTopicEditorButtonProps {
-  task: CatalogTask
+  taskId: string
   topicId?: string
   sectionId?: string
   retryKey?: number
 }
 
-export function PhysicsTopicEditorButton({ task, topicId, sectionId, retryKey }: PhysicsTopicEditorButtonProps) {
+export function PhysicsTopicEditorButton({ taskId, topicId, sectionId, retryKey }: PhysicsTopicEditorButtonProps) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [pendingAction, setPendingAction] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const editor = useCatalogPhysicsTaskTopicEditor(task.id, topicId, sectionId, retryKey)
+  const editor = useCatalogPhysicsTaskTopicEditor(open ? taskId : undefined, topicId, sectionId, retryKey)
 
   const groupedOptions = useMemo(() => {
+    if (!open) return []
     const normalizedSearch = search.trim().toLowerCase()
     const filtered = normalizedSearch
       ? editor.topicOptions.filter(option =>
@@ -33,11 +34,12 @@ export function PhysicsTopicEditorButton({ task, topicId, sectionId, retryKey }:
       grouped.set(option.sectionTitle, bucket)
     }
     return [...grouped.entries()]
-  }, [editor.topicOptions, search])
+  }, [editor.topicOptions, open, search])
 
   const currentPrimaryId = editor.links.find(link => link.is_primary)?.topic_id ?? null
   const linkedTopicIds = new Set(editor.links.map(link => link.topic_id))
   const canAddMore = editor.links.length < 3
+  const editingBlocked = editor.loading || Boolean(editor.error) || pendingAction !== null
 
   async function runAction(actionKey: string, action: () => Promise<void>) {
     setPendingAction(actionKey)
@@ -121,7 +123,7 @@ export function PhysicsTopicEditorButton({ task, topicId, sectionId, retryKey }:
                               <button
                                 type="button"
                                 onClick={() => runAction(`remove-${link.topic_id}`, () => editor.removeTopic(link.topic_id))}
-                                disabled={pendingAction !== null}
+                                disabled={editingBlocked}
                                 className="rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-60"
                               >
                                 {pendingAction === `remove-${link.topic_id}` ? 'Удаляем…' : 'Убрать'}
@@ -184,7 +186,7 @@ export function PhysicsTopicEditorButton({ task, topicId, sectionId, retryKey }:
                                 key={`primary-${option.id}`}
                                 type="button"
                                 onClick={() => runAction(`primary-${option.id}`, () => editor.replacePrimary(option.id))}
-                                disabled={isCurrentPrimary || wouldOverflow || pendingAction !== null}
+                                disabled={isCurrentPrimary || wouldOverflow || editingBlocked}
                                 className={`rounded-2xl border px-4 py-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                                   isCurrentPrimary
                                     ? 'border-amber-200 bg-amber-50 text-amber-800'
@@ -222,7 +224,7 @@ export function PhysicsTopicEditorButton({ task, topicId, sectionId, retryKey }:
                                 key={`add-topic-${option.id}`}
                                 type="button"
                                 onClick={() => runAction(`add-${option.id}`, () => editor.addTopic(option.id))}
-                                disabled={!canAddMore || pendingAction !== null}
+                                disabled={!canAddMore || editingBlocked}
                                 className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-left text-slate-700 transition-colors hover:border-emerald-300 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
                               >
                                 <div className="text-sm font-semibold">{option.title}</div>

@@ -24,7 +24,7 @@ vi.mock('@/store/toastStore', () => ({
 }))
 
 import { CatalogAttachMode } from '@/components/catalog/CatalogAttachMode'
-import { CartBadge } from '@/components/catalog/CartBadge'
+import { AttachTaskButton } from '@/components/catalog/AttachTaskButton'
 import { useCartStore } from '@/store/cartStore'
 import { useAttachSelectionStore, useAttachTargetStore } from '@/store/attachStore'
 import { useAuthStore } from '@/store/authStore'
@@ -78,25 +78,26 @@ describe('Режим подбора задач к уроку (§164)', () => {
     expect(screen.getByTestId('attach-fab')).toHaveTextContent('Прикрепить к теме · 2')
   })
 
-  it('пока идёт подбор, кнопка подборки не спорит за тот же угол', () => {
+  it('выбор для урока добавляет задачу в его набор и показывает отдельную кнопку прикрепления', () => {
     useCartStore.getState().addItem('в-подборке')
     useAttachTargetStore.getState().setTarget(TARGET)
 
-    const { unmount } = render(
-      <MemoryRouter>
-        <CartBadge />
-      </MemoryRouter>
-    )
-    expect(screen.queryByTestId('cart-badge')).not.toBeInTheDocument()
-    unmount()
-
-    useAttachTargetStore.getState().clearTarget()
     render(
       <MemoryRouter>
-        <CartBadge />
+        <Routes>
+          <Route element={<CatalogAttachMode />}>
+            <Route path="/" element={<AttachTaskButton taskId="task-1" />} />
+          </Route>
+        </Routes>
       </MemoryRouter>
     )
-    expect(screen.getByTestId('cart-badge')).toHaveTextContent('Подборка · 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать для урока' }))
+
+    expect(screen.getByTestId('attach-fab')).toHaveTextContent('Прикрепить к теме · 1')
+    expect(screen.getByTestId('attach-fab')).toHaveClass('fab-slot-1')
+    expect(useCartStore.getState().items.map(item => item.catalog_task_id)).toEqual(['в-подборке'])
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрано для урока' }))
+    expect(screen.queryByTestId('attach-fab')).not.toBeInTheDocument()
   })
 
   it('«Отменить» выключает режим и возвращает на тему, подборка цела', () => {

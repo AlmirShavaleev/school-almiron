@@ -352,6 +352,26 @@ describe('01.10: перепроверка очереди сервером (queue
     expect(writes()).toHaveLength(0)
     expect(state.fetches).toHaveLength(0)
   })
+
+  it('воркер Action забирает существующую заявку один раз', async () => {
+    const jobId = '10000000-1000-4000-8000-000000000001'
+    state.tables.topic_homework_attempts = { ...(state.tables.topic_homework_attempts as object), status: 'submitted' }
+    const request = { ...QUEUE, job_id: jobId }
+    const result = await handler(post(request, SECRET))
+    expect(await result.json()).toEqual({ job_id: jobId, findings: 1 })
+    const jobs = touched('topic_homework_ai_jobs')
+    expect(jobs.some(call => firstOp(call) === 'insert')).toBe(false)
+    expect(jobs[0].ops).toEqual(expect.arrayContaining([
+      ['eq', 'id', jobId],
+      ['eq', 'attempt_id', ATTEMPT_ID],
+      ['eq', 'status', 'pending'],
+    ]))
+
+    state.tables['topic_homework_ai_jobs#claimed'] = null
+    const duplicate = await handler(post(request, SECRET))
+    expect(await duplicate.json()).toEqual({ job_id: jobId, skipped: 'already_claimed' })
+    expect(state.fetches).toHaveLength(1)
+  })
 })
 
 describe('§260: баллы по критериям учителя', () => {

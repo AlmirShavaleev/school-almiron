@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, CheckCircle2, Circle } from 'lucide-react'
+import { ChevronDown, ChevronUp } from 'lucide-react'
 import { resolveTaskHtml } from '@/utils/resolveTaskHtml'
 import { useImageReclassify } from '@/hooks/useImageReclassify'
 import { TaskContentRenderer } from './TaskContentRenderer'
@@ -46,9 +46,7 @@ export interface TaskDisplayCardProps {
   task: CatalogTask & { assets?: CatalogTaskAsset[] }
   /** 1-based position number shown in the card header. Hidden if undefined. */
   number?: number
-  /** When provided, renders a completion toggle button. */
-  onToggle?: () => void
-  /** Extra action buttons rendered in the footer row (e.g. AddToCartButton). */
+  /** Extra action buttons rendered in the footer row. */
   extraActions?: React.ReactNode
   /** Visual accent for completed tasks */
   completed?: boolean
@@ -75,7 +73,6 @@ export interface TaskDisplayCardProps {
 export function TaskDisplayCard({
   task,
   number,
-  onToggle,
   extraActions,
   completed = false,
   defaultOpen = {},
@@ -216,28 +213,7 @@ export function TaskDisplayCard({
         </p>
       )}
 
-      {/* Action row. Отметка «выполнено» — первая кнопка с подписью, а не
-          безымянный кружок в углу: на телефоне кружок не читался как действие. */}
       <div className="px-4 pb-4 flex gap-2 flex-wrap items-center">
-        {onToggle && (
-          <button
-            onClick={onToggle}
-            aria-pressed={completed}
-            title={completed ? 'Отменить отметку' : practice ? 'Отметить для себя — в прогноз и баллы не идёт' : 'Отметить выполненной'}
-            data-testid="task-complete-toggle"
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
-              completed
-                ? 'bg-green-50 text-green-700 hover:bg-green-100'
-                : 'bg-gray-50 text-gray-600 ring-1 ring-gray-200 hover:bg-gray-100'
-            }`}
-          >
-            {completed
-              ? <CheckCircle2 className="w-4 h-4 text-green-500" />
-              : <Circle       className="w-4 h-4 text-gray-400" />
-            }
-            {completed ? 'Выполнено' : 'Отметить выполненной'}
-          </button>
-        )}
         {extraActions}
 
         {/* Answer toggle (only when not force-controlled) */}

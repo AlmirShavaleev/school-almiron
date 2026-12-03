@@ -14,15 +14,16 @@ import { CatalogLockedNotice } from '@/components/catalog/CatalogLockedNotice'
 import { ChevronLeft, BookOpen, AlertCircle } from 'lucide-react'
 
 import {
+  useCatalogCompletionSync,
   useCatalogTask,
   SUBJECT_SLUGS,
 } from '@/hooks/useCatalog'
 import { useAuthStore } from '@/store/authStore'
-import { AddToCartButton } from '@/components/catalog/AddToCartButton'
-import { CartBadge } from '@/components/catalog/CartBadge'
+import { AttachTaskButton } from '@/components/catalog/AttachTaskButton'
 import { TaskDisplayCard } from '@/components/catalog/TaskDisplayCard'
 import { useCatalogPractice } from '@/hooks/useCatalogPractice'
 import { useMemo } from 'react'
+import { useAttachTargetStore } from '@/store/attachStore'
 
 const STAFF_ROLES = new Set(['teacher', 'curator', 'admin', 'owner'])
 
@@ -30,18 +31,20 @@ export function CatalogTaskPage() {
   const { taskId } = useParams<{ taskId: string }>()
   const [searchParams] = useSearchParams()
   const { profile } = useAuthStore()
+  const attachingToLesson = useAttachTargetStore(s => s.target !== null)
   const { task, loading, error } = useCatalogTask(taskId)
+  const syncCompletion = useCatalogCompletionSync()
   // §256. Ученик проверяет ответ и здесь (сюда ведёт поиск по разделу).
   const ids = useMemo(() => (taskId ? [taskId] : []), [taskId])
-  const practice = useCatalogPractice(task?.section_id, ids, profile?.role === 'student' && !!task)
-  const taskLocked = useTaskLocked(taskId)
+  const practice = useCatalogPractice(ids, profile?.role === 'student' && !!task)
+  const taskLocked = useTaskLocked(!loading && !task ? taskId : undefined)
 
   const subjectSlug = searchParams.get('subject') ?? (task?.section ? (SUBJECT_SLUGS[task.section.subject] ?? 'math') : 'math')
   const examSlug    = searchParams.get('exam')    ?? 'ege'
 
   // §292: задача закрытого по подписке предмета — плашка, а не «Задача не найдена»
   if (taskLocked) return <div className="mx-auto max-w-3xl"><CatalogLockedNotice /></div>
-  if (loading) return <TaskSkeleton />
+  if (loading || (!task && taskId && taskLocked === null)) return <TaskSkeleton />
   if (error || !task) return <ErrorState message={error ?? 'Задача не найдена'} />
 
   const isStaff = profile && STAFF_ROLES.has(profile.role)
@@ -80,25 +83,22 @@ export function CatalogTaskPage() {
         </div>
       )}
 
-      {/* Add to cart — staff only */}
-      {isStaff && (
-        <div className="flex justify-end">
-          <AddToCartButton taskId={task.id} />
-        </div>
-      )}
-
       {/* Task card */}
       <TaskDisplayCard
         task={task}
+        completed={practice.state?.tasks[task.id]?.solved}
         examNumber={task.section?.exam_number ?? null}
+        extraActions={isStaff && attachingToLesson ? <AttachTaskButton taskId={task.id} /> : undefined}
         practice={practice.state ? {
           state: practice.state.tasks[task.id],
-          onCheck: answer => practice.check(task.id, answer),
+          onCheck: async answer => {
+            const out = await practice.check(task.id, answer)
+            if (out.result?.verdict === 'correct') syncCompletion(task.id)
+            return out
+          },
           onReveal: () => practice.reveal(task.id),
         } : undefined}
       />
-
-      <CartBadge />
     </div>
   )
 }

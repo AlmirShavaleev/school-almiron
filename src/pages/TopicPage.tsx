@@ -53,7 +53,7 @@ import { readPagePosition, savePagePosition, takeScrollPosition } from '@/lib/pa
 import { noteNav } from '@/lib/perf/rum'
 import { ownStudentRow } from '@/lib/ownStudent'
 import { LessonNavigation } from '@/components/student/course/LessonNavigation'
-import { usesOnlineHomework } from '@/lib/onlineHomeworkTopics'
+import { usesLessonTasksOnlyHomework, usesOnlineHomework } from '@/lib/onlineHomeworkTopics'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -127,6 +127,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   const params = useParams<{ groupId: string; topicId: string }>()
   const groupId = groupIdProp ?? params.groupId
   const topicId = topicIdProp ?? params.topicId
+  const lessonTasksOnly = !!topicId && usesLessonTasksOnlyHomework(topicId)
   const embedded = staffBar !== undefined
   const profile  = useAuthStore(s => s.profile)
   const navigate = useNavigate()
@@ -161,7 +162,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // Существует ли решение и открыто ли оно этому ученику. Сами материалы
   // решения до проверки не приходят вовсе — здесь только флаги, без путей
   // к файлам (§258: плюс «есть критерии» и «есть условие»).
-  const solutionState = useTopicSolutionState(topicId ?? null)
+  const solutionState = useTopicSolutionState(lessonTasksOnly ? null : topicId ?? null)
 
   // Задачи к уроку (§162). Хук живёт здесь, а не внутри вкладки: страница
   // показывает «решено N из M» в шапке группы, и второй такой же запрос при
@@ -309,7 +310,11 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // (`is_visible = false`), а ученик их не видит. Вкладки и их счётчики
   // считаем по тому, что увидит ученик, иначе в предпросмотре висят пустые
   // «Рабочий лист ДЗ» / «Решение ДЗ» у задач с автопроверкой.
-  const studentMaterials = preview ? visibleMaterialsForStudent(materials) : materials
+  const pdfIds = new Set(lessonTasksOnly ? materials.filter(material =>
+    material.kind === 'file' && [material.fileName, material.storagePath].some(path => /\.pdf$/i.test(path ?? '')),
+  ).map(material => material.id) : [])
+  const visibleMaterials = preview ? visibleMaterialsForStudent(materials) : materials
+  const studentMaterials = lessonTasksOnly ? visibleMaterials.filter(material => !pdfIds.has(material.id)) : visibleMaterials
 
   const videoMaterial = studentMaterials.find(m => m.kind === 'video') ?? null
   const videoUrl   = videoMaterial?.url || ''
@@ -412,7 +417,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   const availableTabs: TabKey[] = []
   // §240. Проверочная / контрольная: главное на странице — сама работа.
   const timed = isTimedKind(topic.kind)
-  const inlinePhotoWorksheet = hasPhotoSubmission && hasHomework && !timed
+  const inlinePhotoWorksheet = !lessonTasksOnly && hasPhotoSubmission && hasHomework && !timed
 
   // «Видео» стоит всегда, даже без видео: до перестройки на вкладки этот блок
   // с заглушкой «Видеоурок ещё не добавлен» был на странице постоянно, и его
@@ -445,17 +450,17 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
     // «Решение ДЗ» — особый случай: вкладка нужна и тогда, когда материалов не
     // видно из-за гейта, иначе рубрика выглядит пропавшей. С §258 так же —
     // «Ответы и критерии» и «Условие» работы по времени.
-    if (s === 'solution') continue
+    if (s === 'solution' || (lessonTasksOnly && (s === 'criteria' || s === 'worksheet_homework'))) continue
     if (s === 'criteria' && hasCriteria) { availableTabs.push(s); continue }
     if (s === 'worksheet_homework' && conditionLocked) { availableTabs.push(s); continue }
     if (sectionCounts[s] > 0) availableTabs.push(s)
   }
-  if (solutionState.hasSolution || sectionCounts.solution > 0) availableTabs.push('solution')
+  if (!lessonTasksOnly && (solutionState.hasSolution || sectionCounts.solution > 0)) availableTabs.push('solution')
 
-  if (hasHomework || (autocheckHomework && autocheckTotal > 0)) availableTabs.push('homework')
   const hasTopicTasks = topicTasks.total > 0
+  if (hasHomework || (lessonTasksOnly && hasTopicTasks) || (autocheckHomework && autocheckTotal > 0)) availableTabs.push('homework')
   // Use the lesson's existing assignments so both tabs show the same progress.
-  const showOnlineHomework = usesOnlineHomework(topic.id) && hasHomework && !timed && !autocheckHomework
+  const showOnlineHomework = lessonTasksOnly || (usesOnlineHomework(topic.id) && hasHomework && !timed && !autocheckHomework)
   const hasAnyTest = (hasTest || hasTopicTasks) && isTopicSectionVisible('test')
   if (hasAnyTest) availableTabs.push('test')
   // Отдельным рядом, а не рубрикой перечня: у тренировки нет ни отметки, ни
@@ -622,6 +627,17 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   }
 
   /** Содержимое одной рубрики; в разделе рубрики идут подряд (владелец 15.10). */
+  function renderOnlineHomework() {
+    return (
+      <section aria-labelledby="topic-online-homework-heading" className="space-y-3">
+        <h2 id="topic-online-homework-heading" className="text-base font-semibold text-gray-900">
+          Задания с автопроверкой
+        </h2>
+        <TopicTasksStudent tasks={topicTasks} />
+      </section>
+    )
+  }
+
   function renderSection(key: TabKey) {
     if (!topic) return null
     return key === 'solution' && solutionState.hasSolution && !solutionState.unlocked ? (
@@ -661,7 +677,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
         // «Решение задач» открывалась пустой — её не было в перечне (§100).
         <TopicMaterialItems topicId={topic.id} canManage={false} section={key}
           // Ролик плеера сверху в рубрике не повторяем: два iframe одного видео (письмо 19.10).
-          hideIds={hasPlayer && videoMaterial ? [videoMaterial.id] : undefined} />
+          hideIds={[...pdfIds, ...(hasPlayer && videoMaterial ? [videoMaterial.id] : [])]} />
       ) : key === 'training' ? (
         <TopicTrainingStudent topicId={topic.id} subtopics={trainingSubtopics} countView={!preview} />
       ) : key === 'homework' && timed ? (
@@ -676,7 +692,8 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
           // материалы (условие, решение, критерии): перечитываем вкладки.
           onPhaseChange={() => { reloadMaterials?.() }}
         />
-      ) : key === 'homework' && autocheckHomework && (!hasPhotoSubmission || !!repeatTasks) ? (
+      ) : key === 'homework' && lessonTasksOnly ? renderOnlineHomework()
+      : key === 'homework' && autocheckHomework && (!hasPhotoSubmission || !!repeatTasks) ? (
         autocheck.state ? (
           <TopicAutocheckStudent state={autocheck.state} onCheck={autocheck.check} preview={preview} />
         ) : (
@@ -686,14 +703,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
         )
       ) : key === 'homework' ? (
         <div className="space-y-4">
-          {showOnlineHomework && (
-            <section aria-labelledby="topic-online-homework-heading" className="space-y-3">
-              <h2 id="topic-online-homework-heading" className="text-base font-semibold text-gray-900">
-                Задания с автопроверкой
-              </h2>
-              <TopicTasksStudent tasks={topicTasks} />
-            </section>
-          )}
+          {showOnlineHomework && renderOnlineHomework()}
           {autocheckHomework && autocheck.state && autocheckTotal > 0 && (
             <TopicAutocheckStudent state={autocheck.state} onCheck={autocheck.check} preview={preview} />
           )}

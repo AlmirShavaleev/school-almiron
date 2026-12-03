@@ -11,18 +11,18 @@ const VIEWPORT = { width: 1280, height: 800 }
 
 describe('FAB_SLOT', () => {
   it('каждому элементу — свой слот, ни одного повтора', () => {
-    const slots = [FAB_SLOT.help, FAB_SLOT.cart, FAB_SLOT.toast]
+    const slots = [FAB_SLOT.help, FAB_SLOT.attach, FAB_SLOT.toast]
     expect(new Set(slots).size).toBe(slots.length)
   })
 
   it('кнопка помощи внизу, подборка над ней, плашка выше подборки', () => {
     expect(FAB_SLOT.help).toContain('fab-slot-0')
-    expect(FAB_SLOT.cart).toContain('fab-slot-1')
+    expect(FAB_SLOT.attach).toContain('fab-slot-1')
     expect(FAB_SLOT.toast).toContain('fab-slot-2')
   })
 
   it('координаты берутся из общего класса, а не из отступов на месте', () => {
-    for (const slot of [FAB_SLOT.help, FAB_SLOT.cart, FAB_SLOT.toast]) {
+    for (const slot of [FAB_SLOT.help, FAB_SLOT.attach, FAB_SLOT.toast]) {
       expect(slot).toContain('fab-slot ')
       expect(slot).not.toMatch(/bottom-\d|right-\d/)
     }
@@ -30,7 +30,7 @@ describe('FAB_SLOT', () => {
 
   it('панель помощи остаётся выше подборки по z-index', () => {
     // Панель в SupportWidget живёт на z-50, подборка — на z-40.
-    expect(FAB_SLOT.cart).toContain('z-40')
+    expect(FAB_SLOT.attach).toContain('z-40')
   })
 })
 

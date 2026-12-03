@@ -1,7 +1,15 @@
 // Physics 11A lessons whose first-part homework is answered on the site.
 export const ONLINE_HOMEWORK_ATTEMPT_LIMIT = 3
 
+// The existing lesson questions are the entire homework in this topic.
+const KINEMATICS_THEORY_TOPIC = '98ef4c2f-3810-4320-ad65-eed9449553d4'
+
+export function usesLessonTasksOnlyHomework(topicId: string): boolean {
+  return topicId === KINEMATICS_THEORY_TOPIC
+}
+
 const onlineHomeworkTopics = new Set([
+  KINEMATICS_THEORY_TOPIC,
   '4e85b7d3-f2c5-4771-ad9b-21deca2fdb25',
   '83e3592a-9b61-439a-b992-de21c455cbbb',
   '39a92adc-d2ff-4909-8096-741d9c6f489f',

@@ -203,10 +203,11 @@ Deno.serve(async (req) => {
     // только секрет CRON_SECRET. Модель — из тела (по белому списку замера)
     // или боевая. Результат — обычная задача в ai_jobs, черновик для учителя.
     let modelOverride: string | null = null
+    let requestedJobId: string
     if (isQueueRecheckRequest(body)) {
       const queued = await createQueueRecheckJob(req, body, admin, attemptId)
       if (queued instanceof Response) return queued
-      jobId = queued.jobId
+      requestedJobId = queued.jobId
       modelOverride = queued.model
     } else {
       // Шаг 1. Права и заявка — одним вызовом, от имени преподавателя.
@@ -217,12 +218,18 @@ Deno.serve(async (req) => {
         p_attempt_id: attemptId,
       })
       if (rpcError) return fail(403, rpcError.message)
-      jobId = String(newJobId)
+      requestedJobId = String(newJobId)
     }
 
-    await admin.from('topic_homework_ai_jobs')
+    const { data: claimed, error: claimError } = await admin.from('topic_homework_ai_jobs')
       .update({ status: 'processing', started_at: new Date().toISOString() })
-      .eq('id', jobId)
+      .eq('id', requestedJobId)
+      .eq('attempt_id', attemptId)
+      .eq('status', 'pending')
+      .select('id').maybeSingle()
+    if (claimError) return fail(500, 'Не удалось начать ИИ-проверку')
+    if (!claimed) return json({ job_id: requestedJobId, skipped: 'already_claimed' })
+    jobId = requestedJobId
 
     // Ключ проверяем ПОСЛЕ создания задачи: так преподаватель увидит причину в
     // панели, а не молчаливый отказ на кнопке.
@@ -699,7 +706,7 @@ async function runCheck(
  * должен оставлять след, а не 500 без следа. Повтор с тем же
  * (run_id, attempt_id, model) перезаписывает строку.
  */
-/** Перепроверка очереди сервером: `{ queue_recheck: true, attempt_id, model? }` + X-Cron-Secret. */
+/** Запуск сервером с X-Cron-Secret, в том числе для уже созданной заявки GPT Action. */
 function isQueueRecheckRequest(body: unknown): boolean {
   return !!body && typeof body === 'object' && (body as Record<string, unknown>).queue_recheck === true
 }
@@ -730,6 +737,16 @@ async function createQueueRecheckJob(
   if (attemptError) return json({ error: attemptError.message }, 500)
   if (!attempt) return json({ error: 'Работа не найдена' }, 404)
   if ((attempt as { status: string }).status === 'draft') return json({ error: 'Работа ещё не сдана' }, 409)
+  const queuedJob = (body as Record<string, unknown>).job_id
+  if (queuedJob !== undefined) {
+    if ((attempt as { status: string }).status !== 'submitted') {
+      return json({ error: 'Работа больше не ждёт проверки' }, 409)
+    }
+    if (typeof queuedJob !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(queuedJob)) {
+      return json({ error: 'Некорректный идентификатор проверки' }, 400)
+    }
+    return { jobId: queuedJob, model }
+  }
   const { data: active } = await admin
     .from('topic_homework_ai_jobs').select('id').eq('attempt_id', attemptId)
     .in('status', ['pending', 'processing']).limit(1)

@@ -26,8 +26,6 @@ vi.mock('@/store/authStore', () => ({
   },
 }))
 vi.mock('@/components/catalog/TaskDisplayCard', () => ({ TaskDisplayCard: () => <div data-testid="task" /> }))
-vi.mock('@/components/catalog/CartBadge', () => ({ CartBadge: () => null }))
-vi.mock('@/components/catalog/AddToCartButton', () => ({ AddToCartButton: () => null }))
 vi.mock('@/components/catalog/PhysicsTopicEditorButton', () => ({ PhysicsTopicEditorButton: () => null }))
 
 import { CatalogTopicPage } from '@/pages/catalog/CatalogTopicPage'

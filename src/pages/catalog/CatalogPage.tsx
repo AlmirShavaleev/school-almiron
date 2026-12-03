@@ -4,6 +4,9 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   useCatalogSections,
   useCatalogPhysicsTopicSections,
+  useCatalogTaskIdSearch,
+  parseCatalogTaskIds,
+  CATALOG_TASK_ID_LIMIT,
   DIRECTIONS,
   SUBJECT_FROM_SLUG,
   SUBJECT_SLUGS,
@@ -14,7 +17,10 @@ import {
 } from '@/hooks/useCatalog'
 import { useAuthStore } from '@/store/authStore'
 import { CatalogHome } from '@/components/catalog/CatalogHome'
+import { CatalogPrintAction } from '@/components/catalog/CatalogPrintAction'
+import { TaskContentRenderer } from '@/components/catalog/TaskContentRenderer'
 import type { CatalogSection } from '@/hooks/useCatalog'
+import { resolveTaskHtml } from '@/utils/resolveTaskHtml'
 
 function numFmt(n: number) {
   if (n >= 1000) return `${(n / 1000).toFixed(1).replace('.0', '')} тыс.`
@@ -32,7 +38,7 @@ export function CatalogPage() {
   const viewParam      = (searchParams.get('view') as CatalogViewMode | null) ?? 'exam'
 
   if (!subjectParam) return <CatalogHome />
-  return <SectionsView subjectSlug={subjectParam} examSlug={examParam ?? 'ege'} view={viewParam} />
+  return <SectionsView key={`${subjectParam}:${examParam ?? 'ege'}`} subjectSlug={subjectParam} examSlug={examParam ?? 'ege'} view={viewParam} />
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -62,7 +68,14 @@ function SectionsView({ subjectSlug, examSlug, view }: { subjectSlug: string; ex
   const navigate = useNavigate()
 
   const [filter, setFilter] = useState('')
+  const [submittedIds, setSubmittedIds] = useState<number[]>([])
   const q = filter.trim().toLowerCase()
+  const taskIds = /^\d{1,2}$/.test(q) ? null : parseCatalogTaskIds(q)
+  const tooManyIds = (taskIds?.length ?? 0) > CATALOG_TASK_ID_LIMIT
+  const taskSearch = useCatalogTaskIdSearch(submittedIds, subject, examType)
+  const matchedTasks = taskSearch.data ?? []
+  const foundIds = new Set(matchedTasks.map(task => task.external_id))
+  const missingIds = submittedIds.filter(id => !foundIds.has(id))
   const examSections = sections
   const physicsSections = aiSections
   const sectionItems = activeView === 'physics-topics' ? physicsSections : examSections
@@ -169,32 +182,74 @@ function SectionsView({ subjectSlug, examSlug, view }: { subjectSlug: string; ex
         </div>
       )}
 
-      {/* Filter input */}
-      {activeView === 'exam' && (
-      <div className="relative">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
-        <input
-          type="text"
-          value={filter}
-          onChange={e => setFilter(e.target.value)}
-          placeholder="Поиск по номеру или названию раздела…"
-          className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary-300 focus:border-primary-400"
-          data-testid="section-filter-input"
-        />
-        {filter && (
-          <button
-            onClick={() => setFilter('')}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
-            aria-label="Очистить"
-          >
-            <X className="w-4 h-4" />
+      <form className="flex flex-wrap items-center gap-2" onSubmit={e => {
+        e.preventDefault()
+        if (taskIds && !tooManyIds) setSubmittedIds(taskIds)
+      }}>
+        <div className="relative min-w-0 flex-1">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+          <input
+            type="text"
+            value={filter}
+            onChange={e => { setFilter(e.target.value); setSubmittedIds([]) }}
+            aria-label="Номер ЕГЭ, название раздела или ID заданий"
+            placeholder="Номер ЕГЭ, название раздела или ID задач через запятую…"
+            className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary-300 focus:border-primary-400"
+            data-testid="section-filter-input"
+          />
+          {filter && (
+            <button
+              type="button"
+              onClick={() => { setFilter(''); setSubmittedIds([]) }}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+              aria-label="Очистить"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+        {taskIds && (
+          <button type="submit" disabled={tooManyIds || (submittedIds.length > 0 && taskSearch.isFetching)} className="min-h-10 rounded-xl bg-primary-600 px-4 text-sm font-semibold text-white hover:bg-primary-700 disabled:opacity-50">
+            Найти
           </button>
         )}
-      </div>
-      )}
+      </form>
 
       {/* Content */}
-      {sectionLoading ? (
+      {taskIds ? (
+        tooManyIds ? (
+          <p role="status" className="text-sm text-gray-600">За один раз можно искать до {CATALOG_TASK_ID_LIMIT} ID.</p>
+        ) : submittedIds.length === 0 ? null : taskSearch.isPending ? (
+          <p role="status" className="text-sm text-gray-600">Ищем задания…</p>
+        ) : taskSearch.isError ? (
+          <ErrorState message={taskSearch.error.message} onRetry={() => { void taskSearch.refetch() }} />
+        ) : (
+          <section aria-label="Результаты поиска заданий" className="space-y-2">
+            <p role="status" className="text-sm text-gray-700">Найдено {matchedTasks.length} из {submittedIds.length}</p>
+            {matchedTasks.length > 0 && (
+              <CatalogPrintAction tasks={matchedTasks} title={`${subject} · ${examType}`} subject={subject} examType={examType} />
+            )}
+            {missingIds.length > 0 && (
+              <p className="break-words text-sm text-gray-600">Не найдены в этом каталоге: {missingIds.join(', ')}</p>
+            )}
+            {matchedTasks.map(task => (
+              <article key={task.id} className="min-w-0 space-y-3 rounded-xl border border-gray-200 bg-white p-4">
+                <Link
+                  to={`/catalog/task/${task.id}?subject=${subjectSlug}&exam=${examSlug}`}
+                  className="inline-flex items-center gap-1.5 rounded-md font-mono text-sm font-semibold text-primary-700 hover:underline"
+                >
+                  #{task.external_id}
+                  <ChevronRight className="h-4 w-4" aria-hidden />
+                </Link>
+                <TaskContentRenderer
+                  html={resolveTaskHtml(task.statement_html, task.assets)}
+                  className={subject === 'Математика' ? 'scale-figures-math-exam' : undefined}
+                />
+              </article>
+            ))}
+          </section>
+        )
+      ) : sectionLoading ? (
         <SectionsSkeleton />
       ) : sectionError ? (
         <ErrorState message={sectionError} onRetry={() => setRetryKey(k => k + 1)} />

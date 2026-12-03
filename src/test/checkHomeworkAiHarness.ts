@@ -68,7 +68,12 @@ function resultOf(call: DbCall): Result {
   const first = call.ops[0]?.[0]
   if (first === 'insert' || first === 'update' || first === 'upsert' || first === 'delete') {
     // insert(...).select().single() — вставленная строка из tables['<таблица>#inserted'].
-    const returning = call.ops.some(op => op[0] === 'single') ? (state.tables[`${call.target}#inserted`] ?? null) : null
+    let returning = call.ops.some(op => op[0] === 'single') ? (state.tables[`${call.target}#inserted`] ?? null) : null
+    if (first === 'update' && call.ops.some(op => op[0] === 'maybeSingle') && call.target === 'topic_homework_ai_jobs') {
+      returning = state.tables['topic_homework_ai_jobs#claimed'] === undefined
+        ? { id: call.ops.find(op => op[0] === 'eq' && op[1] === 'id')?.[2] }
+        : state.tables['topic_homework_ai_jobs#claimed']
+    }
     return { data: returning, error: state.writeErrors[call.target] ?? null }
   }
   const data = state.tables[call.target]
@@ -78,7 +83,7 @@ function resultOf(call: DbCall): Result {
 }
 
 // `not` — §222b (check-mock-exam-ai убирает устаревшие предложения).
-const CHAIN_OPS = ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'in', 'not', 'limit', 'order', 'single', 'maybeSingle'] as const
+const CHAIN_OPS = ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'in', 'not', 'ilike', 'limit', 'order', 'single', 'maybeSingle'] as const
 
 function queryBuilder(call: DbCall): Record<string, unknown> {
   const builder: Record<string, unknown> = {}

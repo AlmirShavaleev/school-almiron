@@ -62,6 +62,7 @@ const StudentsPage = lazyPage('StudentsPage', () => import('@/pages/StudentsPage
 const MyJournalPage = lazyPage('MyJournalPage', () => import('@/pages/student/MyJournalPage').then(m => ({ default: m.MyJournalPage })))
 const MyTopicHomeworkPage = lazyPage('MyTopicHomeworkPage', () => import('@/pages/student/MyTopicHomeworkPage').then(m => ({ default: m.MyTopicHomeworkPage })))
 const CatalogPage = lazyPage('CatalogPage', () => import('@/pages/catalog/CatalogPage').then(m => ({ default: m.CatalogPage })))
+const CatalogPdfPage = lazyPage('CatalogPdfPage', () => import('@/pages/catalog/CatalogPdfPage'))
 const CatalogSectionPage = lazyPage('CatalogSectionPage', () => import('@/pages/catalog/CatalogSectionPage').then(m => ({ default: m.CatalogSectionPage })))
 const CatalogTopicPage = lazyPage('CatalogTopicPage', () => import('@/pages/catalog/CatalogTopicPage').then(m => ({ default: m.CatalogTopicPage })))
 const CatalogTaskPage = lazyPage('CatalogTaskPage', () => import('@/pages/catalog/CatalogTaskPage').then(m => ({ default: m.CatalogTaskPage })))
@@ -147,6 +148,7 @@ export default function AppRoutes() {
       {/* Просмотр одного ролика на телефоне (письмо 27.10, iPhone): вне каркаса
           кабинета — без меню и его запросов, только плеер. Доступ к ролику — RLS. */}
       <Route path="/watch/:materialId" element={<RoleGuard allow={['student','teacher','curator','admin','owner']} preview="allow"><WatchVideoPage /></RoleGuard>} />
+      <Route path="/catalog/pdf/:key" element={<RoleGuard allow={['student','teacher','curator','admin','owner']} preview="allow"><CatalogPdfPage /></RoleGuard>} />
       {/* Protected — dashboard layout */}
       <Route element={<DashboardLayout />}>
         {/* Доступно всем авторизованным */}

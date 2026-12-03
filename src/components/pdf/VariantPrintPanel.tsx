@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Printer, Loader2, AlertTriangle, RefreshCw, FileDown } from 'lucide-react'
 import { VariantDocument } from './VariantDocument'
 import { usePrintReady } from '@/hooks/usePrintReady'
+import { downloadBlob } from '@/lib/downloadBlob'
 import {
   loadVariantPrintSettings,
   saveVariantPrintSettings,
@@ -23,6 +24,9 @@ interface Props {
   lockedSettings?: Partial<VariantPrintSettings>
   /** Hide the left settings column entirely (e.g. student direct-download flow). */
   hideSettingsPanel?: boolean
+  compactFigures?: boolean
+  catalogTypography?: 'standard' | 'book' | 'large'
+  directDownload?: boolean
   /**
    * Слово перед заголовком в имени файла: «Подборка — №1 Кинематика.pdf».
    * Не подставляется, если заголовок уже начинается с него.
@@ -48,6 +52,9 @@ export function VariantPrintPanel({
   initialSettingsOverride,
   lockedSettings,
   hideSettingsPanel = false,
+  compactFigures = false,
+  catalogTypography,
+  directDownload = false,
   fileNamePrefix,
 }: Props) {
   const [settings, setSettings] = useState<VariantPrintSettings>(() => {
@@ -61,6 +68,7 @@ export function VariantPrintPanel({
   })
   const [debouncedSettings, setDebouncedSettings] = useState(settings)
   const [printing, setPrinting] = useState(false)
+  const [downloadError, setDownloadError] = useState('')
   const [confirmedBroken, setConfirmedBroken] = useState(false)
 
   const effectiveSettings = useMemo(
@@ -80,12 +88,12 @@ export function VariantPrintPanel({
 
   // Persist to localStorage on every change (cheap, debounce not required for storage)
   useEffect(() => {
-    saveVariantPrintSettings(settings)
-  }, [settings])
+    if (!hideSettingsPanel) saveVariantPrintSettings(settings)
+  }, [hideSettingsPanel, settings])
 
   const { ready, total, loaded, broken, timedOut, recheck } = usePrintReady(
     printRef,
-    [effectiveSettings, items.length],
+    [effectiveSettings, items],
   )
 
   // Scale A4 sheet to container width
@@ -104,10 +112,11 @@ export function VariantPrintPanel({
   }, [effectiveSettings.orientation])
 
   useEffect(() => {
+    if (directDownload) return
     function onAfterPrint() { setPrinting(false) }
     window.addEventListener('afterprint', onAfterPrint)
     return () => window.removeEventListener('afterprint', onAfterPrint)
-  }, [])
+  }, [directDownload])
 
   // Страховка на случай, когда afterprint не приходит. Он не приходит, если
   // окно печати закрыли способом, который Chrome не считает завершением
@@ -115,10 +124,10 @@ export function VariantPrintPanel({
   // окном). Тогда кнопка навсегда остаётся «Подготовка PDF…» и выключенной —
   // снаружи это выглядит как «печать не работает», хотя диалог открывался.
   useEffect(() => {
-    if (!printing) return
+    if (!printing || directDownload) return
     const t = setTimeout(() => setPrinting(false), 20000)
     return () => clearTimeout(t)
-  }, [printing])
+  }, [printing, directDownload])
 
   // Keep --print-margins/--print-font-size in sync with settings at all
   // times, not just inside handlePrint() right before printing. Previously
@@ -138,7 +147,7 @@ export function VariantPrintPanel({
     )
   }, [effectiveSettings.margins, effectiveSettings.fontSize, effectiveSettings.orientation])
 
-  const canPrint = ready || confirmedBroken
+  const canPrint = (ready && (!directDownload || broken.length === 0)) || confirmedBroken
   const isLoading = !ready && !timedOut && !confirmedBroken && total > 0
   const hasBroken = broken.length > 0
 
@@ -203,29 +212,28 @@ export function VariantPrintPanel({
     if (!canPrint) return
     setPrinting(true)
 
-    // --print-margins/--print-font-size are kept in sync continuously by
-    // the effect above — no need to set them here too.
-
-    // @page нельзя ограничить селектором, поэтому размер и поля страницы
-    // задаются отдельным <style media="print">, который живёт только на время
-    // печати. Значения подставляются буквально, без var(): базовое правило в
-    // index.css написано как `margin: var(--print-margins, …)`, а Chromium
-    // пользовательские свойства внутри @page не раскрывает — «Широкие поля»
-    // меняли превью, но не сам PDF.
-    const PAGE_STYLE_ID = 'print-page-override'
-    document.getElementById(PAGE_STYLE_ID)?.remove()
-    const style = document.createElement('style')
-    style.id = PAGE_STYLE_ID
-    style.media = 'print'
-    style.textContent = buildPageRule(effectiveSettings.orientation, effectiveSettings.margins)
-    document.head.appendChild(style)
-
     const prevTitle = document.title
     document.title = fileName.replace(/\.pdf$/, '')
     setTimeout(() => {
       window.print()
       document.title = prevTitle
     }, 80)
+  }
+
+  async function handleDownload() {
+    const source = printRef.current
+    if (!canPrint || printing || !source) return
+    setPrinting(true)
+    setDownloadError('')
+    try {
+      const { buildCatalogPdf } = await import('@/lib/catalogPdfDownload')
+      const file = await buildCatalogPdf(source, effectiveSettings, confirmedBroken)
+      if (source.isConnected) downloadBlob(file, fileName)
+    } catch (error) {
+      setDownloadError(error instanceof Error ? error.message : 'Не удалось подготовить PDF. Попробуйте ещё раз.')
+    } finally {
+      setPrinting(false)
+    }
   }
 
   if (items.length === 0) {
@@ -238,8 +246,9 @@ export function VariantPrintPanel({
           display:none, which would hide any descendant regardless of its
           own display value, so the print target must live in document.body. */}
       {createPortal(
-        <div className="print-portal-wrapper" aria-hidden="true">
-          <VariantDocument ref={printRef} items={items} settings={effectiveSettings} />
+        <div className="print-portal-wrapper" data-catalog-type={catalogTypography} data-compact-figures={compactFigures || undefined} aria-hidden="true">
+          <style media="print">{buildPageRule(effectiveSettings.orientation, effectiveSettings.margins, 'almiron-variant')}</style>
+          <VariantDocument ref={printRef} items={items} settings={effectiveSettings} catalogHeader={!!catalogTypography} />
         </div>,
         document.body,
       )}
@@ -265,7 +274,7 @@ export function VariantPrintPanel({
               onRecheck={recheck}
             />
             <button
-              onClick={handlePrint}
+              onClick={directDownload ? handleDownload : handlePrint}
               disabled={!canPrint || printing}
               title={isLoading ? 'Дождитесь загрузки изображений' : fileName}
               className="flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-medium
@@ -273,6 +282,8 @@ export function VariantPrintPanel({
             >
               {printing ? (
                 <><Loader2 className="w-4 h-4 animate-spin" /> Подготовка PDF…</>
+              ) : directDownload ? (
+                <><FileDown className="w-4 h-4" /> Скачать PDF</>
               ) : (
                 <><Printer className="w-4 h-4" /> Печать / Сохранить PDF</>
               )}
@@ -282,13 +293,14 @@ export function VariantPrintPanel({
           {/* Диалог печати — не загрузка: файл сохраняет сам браузер, и в
               списке загрузок он не появляется. Раньше это выглядело как
               «PDF пропал», поэтому имя файла и место сохранения названы прямо. */}
-          <p className="mb-3 text-xs text-gray-500">
+          {downloadError && <p role="alert" className="mb-3 text-sm text-red-700">{downloadError}</p>}
+          {!directDownload && <p className="mb-3 text-xs text-gray-500">
             Откроется диалог печати браузера — выберите «Сохранить как PDF».
             Имя файла: <span className="font-medium text-gray-700">{fileName}</span>.
             Такой файл сохраняется мимо списка загрузок — там его не ищите.
-          </p>
+          </p>}
 
-          {timedOut && !confirmedBroken ? (
+          {(timedOut || (directDownload && hasBroken)) && !confirmedBroken ? (
             <TimeoutNotice
               total={total} loaded={loaded} broken={broken.length}
               onRecheck={recheck}
@@ -310,6 +322,9 @@ export function VariantPrintPanel({
                 >
                   <div
                     className="print-preview-page"
+                    data-catalog-type={catalogTypography}
+                    data-compact-figures={compactFigures || undefined}
+                    data-orientation={effectiveSettings.orientation}
                     style={{
                       width: effectiveSettings.orientation === 'landscape' ? 1123 : 794,
                       minHeight: effectiveSettings.orientation === 'landscape' ? 794 : 1123,
@@ -324,6 +339,7 @@ export function VariantPrintPanel({
                     }}
                   >
                     <VariantDocument
+                      catalogHeader={!!catalogTypography}
                       items={page.items}
                       settings={effectiveSettings}
                       startIndex={page.startIndex}
@@ -332,6 +348,7 @@ export function VariantPrintPanel({
                       keyRows={previewKeyRows}
                       hideEmptyMessage={page.hideEmptyMessage}
                     />
+                    {catalogTypography && isWorksheet && <div className="catalog-download-footer">{i + 1} / {previewPages.length}</div>}
                   </div>
                 </div>
               ))}
@@ -595,7 +612,7 @@ function TimeoutNotice({
     <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 space-y-3">
       <div className="flex items-center gap-2 text-amber-800 font-medium">
         <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-        <span>Время ожидания изображений истекло</span>
+        <span>{stillPending > 0 ? 'Время ожидания изображений истекло' : 'Часть изображений недоступна'}</span>
       </div>
       <p className="text-sm text-amber-700">
         {stillPending > 0

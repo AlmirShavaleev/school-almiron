@@ -12,7 +12,9 @@ const mocks = vi.hoisted(() => ({
   useCatalogDirections: vi.fn(),
 }))
 
-vi.mock('@/hooks/useCatalog', () => ({
+vi.mock('@/hooks/useCatalog', async original => ({
+  ...await original<typeof import('@/hooks/useCatalog')>(),
+  useCatalogTaskIdSearch: () => ({ data: undefined }),
   useCatalogSections: (...args: unknown[]) => mocks.useCatalogSections(...args),
   useCatalogSectionHeader: (...args: unknown[]) => mocks.useCatalogSectionHeader(...args),
   useCatalogTopics: (...args: unknown[]) => mocks.useCatalogTopics(...args),
@@ -99,7 +101,7 @@ describe('Catalog error states', () => {
     expect(screen.getByText('Не удалось загрузить каталог')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Повторить' })).toBeInTheDocument()
     expect(screen.getByText('topics failed')).toBeInTheDocument()
-    expect(mocks.useCatalogSectionHeader).toHaveBeenCalledWith('sec-1', 'Математика', 'ЕГЭ', expect.any(Number))
+    expect(mocks.useCatalogSectionHeader).toHaveBeenCalledWith('sec-1', 'Математика', 'ЕГЭ', expect.any(Number), 'exam')
     expect(mocks.useCatalogSections).not.toHaveBeenCalled()
   })
 
@@ -126,15 +128,14 @@ describe('Catalog error states', () => {
     expect(screen.getByText('Не удалось загрузить каталог')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Повторить' })).toBeInTheDocument()
     expect(screen.getByText('tasks failed')).toBeInTheDocument()
-    expect(mocks.useCatalogSectionHeader).toHaveBeenCalledWith('sec-1', 'Математика', 'ЕГЭ', expect.any(Number))
+    expect(mocks.useCatalogSectionHeader).toHaveBeenCalledWith('sec-1', 'Математика', 'ЕГЭ', expect.any(Number), 'exam')
     expect(mocks.useCatalogSections).not.toHaveBeenCalled()
   })
 
   it('passes physics-topics view into hooks and preserves it in breadcrumbs', () => {
-    mocks.useCatalogPhysicsTopicSections.mockReturnValue({
-      sections: [{ id: 'sec-1', title: 'Механика', subject: 'Физика', exam_type: 'ЕГЭ', external_id: 1, exam_number: 1, position: 1 }],
-      loading: false,
-      error: null,
+    mocks.useCatalogSectionHeader.mockReturnValue({
+      section: { id: 'sec-1', title: 'Механика', subject: 'Физика', exam_number: null },
+      locked: false, error: null,
     })
     mocks.useCatalogTopics.mockReturnValue({
       topics: [{ id: 'topic-1', title: 'Кинематика', external_id: 1, parent_id: null, slug: null, position: 1 }],
@@ -151,7 +152,8 @@ describe('Catalog error states', () => {
     )
 
     expect(mocks.useCatalogTopicTasks).toHaveBeenCalledWith('topic-1', expect.objectContaining({ view: 'physics-topics' }))
-    expect(mocks.useCatalogSectionHeader).toHaveBeenCalledWith(undefined, 'Физика', 'ЕГЭ', expect.any(Number))
+    expect(mocks.useCatalogSectionHeader).toHaveBeenCalledWith('sec-1', 'Физика', 'ЕГЭ', expect.any(Number), 'physics-topics')
+    expect(mocks.useCatalogPhysicsTopicSections).not.toHaveBeenCalled()
     expect(mocks.useCatalogTopics).toHaveBeenCalledWith('sec-1', expect.any(Number), 'physics-topics', 'Физика', 'ЕГЭ')
 
     const catalogLink = screen.getByRole('link', { name: 'Каталог' })
