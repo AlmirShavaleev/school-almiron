@@ -60,17 +60,16 @@ async function waitForPrintReady(page: Page) {
 }
 
 /**
- * Best-effort page count from raw PDF bytes: the page tree root's
- * `/Type /Pages ... /Count N` is not compressed by Chromium's PDF writer for
- * the small, simple documents this pipeline produces, so a direct regex scan
- * works without a PDF-parsing dependency. Returns null (skip the assertion,
- * don't fail) if the marker isn't found in that exact shape — a heuristic,
- * not a full parser.
+ * Chromium writes an uncompressed page tree. Follow the catalog's Pages
+ * reference so intermediate nodes are never mistaken for the total.
  */
-function countPdfPagesApprox(buf: Buffer): number | null {
+function countPdfPages(buf: Buffer): number {
   const text = buf.toString('latin1')
-  const m = text.match(/\/Type\s*\/Pages[\s\S]{0,300}?\/Count\s+(\d+)/)
-  return m ? parseInt(m[1], 10) : null
+  const root = text.match(/\/Type\s*\/Catalog\b\s*\/Pages\s+(\d+\s+\d+)\s+R/)
+  if (!root) throw new Error('PDF catalog has no page tree')
+  const object = text.match(new RegExp(`(?:^|\\n)${root[1]} obj\\s*<<[^>]*?/Count\\s+(\\d+)`))
+  if (!object) throw new Error('PDF page tree has no page count')
+  return Number(object[1])
 }
 
 async function generatePdf(page: Page, filename: string, opts: { landscape?: boolean } = {}) {
@@ -199,12 +198,7 @@ test.describe('Settings toggles actually affect the document', () => {
     await expect(page.locator('.print-preview-page').getByText('№ задания')).toBeVisible()
   })
 
-  test('one-per-page: the live preview splits into one separate A4 sheet per task', async ({ page }) => {
-    // The print portal (used for the actual PDF) still uses a single
-    // continuous flow with CSS break-before — that's covered by PDF 3 below.
-    // The on-screen preview instead renders one .print-preview-page per
-    // task, since CSS page-break rules only apply during print/PDF and have
-    // no visual effect in the browser otherwise.
+  test('one-per-page: the print target starts each subsequent task on a new page', async ({ page }) => {
     await openCollection(page, COLLECTION_15)
     await openPrintPanel(page)
     await waitForPrintReady(page)
@@ -215,20 +209,14 @@ test.describe('Settings toggles actually affect the document', () => {
     await page.click('text=Каждое задание с новой страницы')
     await page.waitForTimeout(400)
 
-    const sheets = page.locator('.print-preview-page')
-    await expect(sheets).toHaveCount(15)
-
-    // Each sheet contains exactly one task, numbered by its real position —
-    // not reset to "1" on every sheet.
-    await expect(sheets.nth(0).locator('.print-task')).toHaveCount(1)
-    await expect(sheets.nth(0).locator('.print-task-number')).toHaveText('Задание 1')
-    await expect(sheets.nth(1).locator('.print-task-number')).toHaveText('Задание 2')
-    await expect(sheets.nth(14).locator('.print-task-number')).toHaveText('Задание 15')
-
-    // Document title/comment/instruction block appears only on the first
-    // sheet, not repeated on every page.
-    await expect(sheets.nth(0).locator('.print-header')).toHaveCount(1)
-    await expect(sheets.nth(1).locator('.print-header')).toHaveCount(0)
+    const printTarget = page.locator('.print-portal-wrapper')
+    await expect(printTarget.locator('.print-task')).toHaveCount(15)
+    await expect(printTarget.locator('.print-task').first()).not.toHaveClass(/print-task--page-break/)
+    await expect(printTarget.locator('.print-task--page-break')).toHaveCount(14)
+    await expect(printTarget.locator('.print-header')).toHaveCount(1)
+    await expect(page.locator('.print-preview-page .print-task-number')).toHaveText(
+      Array.from({ length: 15 }, (_, i) => `Задание ${i + 1}`),
+    )
   })
 
   test('landscape orientation widens the preview sheet beyond portrait width', async ({ page }) => {
@@ -348,6 +336,7 @@ test.describe('Real PDF generation', () => {
     const pdfPath = await generatePdf(page, 'pdf3-15tasks-one-per-page.pdf')
     const size = fs.statSync(pdfPath).size
     expect(size).toBeGreaterThan(10_000)
+    expect(countPdfPages(fs.readFileSync(pdfPath))).toBeGreaterThanOrEqual(15)
     console.log(`PDF 3: ${pdfPath} (${Math.round(size / 1024)} KB)`)
   })
 
@@ -378,7 +367,7 @@ test.describe('Real PDF generation', () => {
     console.log(`PDF 4: ${pdfPath} (${Math.round(size / 1024)} KB)`)
   })
 
-  test('handlePrint() itself injects/cleans up the landscape @page override', async ({ page }) => {
+  test('the print button uses the selected landscape page rule', async ({ page }) => {
     await mockWindowPrint(page)
     await openCollection(page, COLLECTION_15)
     await openPrintPanel(page)
@@ -391,11 +380,8 @@ test.describe('Real PDF generation', () => {
     await printBtn.click()
     await page.waitForTimeout(200)
 
-    const styleTag = await page.evaluate(() => {
-      const el = document.getElementById('print-orientation-override')
-      return el ? el.textContent : null
-    })
-    expect(styleTag).toContain('landscape')
+    await expect.poll(() => page.locator('.print-portal-wrapper style[media="print"]').textContent()).toContain('size: A4 landscape')
+    expect(await getPrintCount(page)).toBe(1)
   })
 
   test('PDF 5 — 15 tasks, explanations on', async ({ page }) => {
@@ -469,11 +455,12 @@ test.describe('Worksheet mode', () => {
     await waitForPrintReady(page)
     await enableWorksheetMode(page)
 
-    const grids = page.locator('.print-worksheet-fill svg.print-worksheet-grid')
+    const fills = page.locator('.print-preview-page .print-worksheet-fill')
+    const grids = fills.locator('svg.print-worksheet-grid')
     await expect(grids).toHaveCount(15)
 
     // Grid is real DOM content, never a CSS background
-    await expect(page.locator('.print-worksheet-fill')).toHaveCSS('background-image', 'none')
+    for (const fill of await fills.all()) await expect(fill).toHaveCSS('background-image', 'none')
     for (const el of await grids.all()) {
       const box = await el.boundingBox()
       expect(box?.width ?? 0).toBeGreaterThan(0)
@@ -503,7 +490,7 @@ test.describe('Worksheet mode', () => {
     await waitForPrintReady(page)
     await enableWorksheetMode(page)
 
-    const fills = page.locator('.print-worksheet-fill')
+    const fills = page.locator('.print-preview-page .print-worksheet-fill')
     const count = await fills.count()
     expect(count).toBeGreaterThan(1)
     // Every field reaches close to the bottom of its own A4 sheet (the outer
@@ -574,11 +561,11 @@ test.describe('Worksheet mode', () => {
     await expect(sheets).toHaveCount(1)
     await expect(sheets.first().getByText('Regression title 1223')).toBeVisible()
     await expect(sheets.first().locator('.print-task-number')).toHaveText('Задание 1')
+    await expect(sheets.first().locator('.print-statement')).not.toBeEmpty()
     await expect(sheets.first().locator('.print-worksheet-fill')).toHaveCount(1)
 
     const pdfPath = await generatePdf(page, 'pdf8-worksheet-1task-title.pdf')
-    const pages = countPdfPagesApprox(fs.readFileSync(pdfPath))
-    if (pages !== null) expect(pages).toBe(1)
+    expect(countPdfPages(fs.readFileSync(pdfPath))).toBe(1)
   })
 
   test('PDF — 15 tasks + title = exactly 15 pages, not 16 (header does not consume its own page)', async ({ page }) => {
@@ -592,7 +579,6 @@ test.describe('Worksheet mode', () => {
     await expect(page.locator('.print-preview-page')).toHaveCount(15)
 
     const pdfPath = await generatePdf(page, 'pdf9-worksheet-15tasks-title.pdf')
-    const pages = countPdfPagesApprox(fs.readFileSync(pdfPath))
-    if (pages !== null) expect(pages).toBe(15)
+    expect(countPdfPages(fs.readFileSync(pdfPath))).toBe(15)
   })
 })

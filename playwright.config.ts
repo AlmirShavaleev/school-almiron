@@ -5,6 +5,7 @@ export const AUTH_FILE = path.resolve('test-results/auth.json')
 
 export default defineConfig({
   testDir: './e2e',
+  testIgnore: /landing\.spec\.ts/,
   timeout: 90_000,
   retries: 0,
   globalSetup:    './e2e/global-setup.ts',

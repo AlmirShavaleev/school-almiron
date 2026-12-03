@@ -3,7 +3,7 @@
  * lesson-materials (private bucket). Real clicks, real file input, real
  * signed URL fetch. Fixture files are generated on demand (gitignored).
  */
-import { test, expect, chromium, type Page, type BrowserContext, type APIRequestContext } from '@playwright/test'
+import { test, expect, type Page, type BrowserContext, type APIRequestContext } from '@playwright/test'
 import path from 'path'
 import fs from 'fs'
 import { execSync } from 'child_process'
@@ -24,38 +24,43 @@ let studentPage: Page
 let otherStudentPage: Page
 let request: APIRequestContext
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ browser, baseURL, playwright }) => {
   if (!LESSON_ID) throw new Error('E2E_MATERIALS_LESSON_ID env var not set')
+  const otherStudentEmail = process.env.E2E_OTHER_STUDENT_EMAIL
+  const otherStudentPassword = process.env.E2E_OTHER_STUDENT_PASSWORD
+  if (!otherStudentEmail || !otherStudentPassword || otherStudentEmail === 'alex@demo.ru') {
+    throw new Error('Set E2E_OTHER_STUDENT_EMAIL and E2E_OTHER_STUDENT_PASSWORD for a second demo student')
+  }
   if (!fs.existsSync(PDF_FIXTURE)) execSync('node e2e/fixtures/make-fixtures.mjs', { cwd: process.cwd() })
 
-  const browser = await chromium.launch()
-  request = (await browser.newContext()).request
+  request = await playwright.request.newContext()
 
-  teacherCtx = await browser.newContext({ storageState: path.resolve('test-results/auth.json') })
+  teacherCtx = await browser.newContext({ baseURL, storageState: path.resolve('test-results/auth.json') })
   teacherPage = await teacherCtx.newPage()
 
-  async function loginAs(email: string) {
-    const ctx = await browser.newContext()
+  async function loginAs(email: string, password = 'demo123') {
+    const ctx = await browser.newContext({ baseURL, storageState: { cookies: [], origins: [] } })
     const p = await ctx.newPage()
     await p.goto('/login')
     await p.waitForSelector('input[type="email"]', { timeout: 30_000 })
     await p.fill('input[type="email"]', email)
-    await p.fill('input[type="password"]', 'demo123')
+    await p.fill('input[type="password"]', password)
     await p.click('button[type="submit"]')
     await p.waitForURL(u => !u.pathname.includes('/login'), { timeout: 30_000 })
     return { ctx, page: p }
   }
 
   ;({ ctx: studentCtx, page: studentPage } = await loginAs('alex@demo.ru'))
-  ;({ ctx: otherStudentCtx, page: otherStudentPage } = await loginAs('maria@demo.ru'))
+  ;({ ctx: otherStudentCtx, page: otherStudentPage } = await loginAs(otherStudentEmail, otherStudentPassword))
   ;({ ctx: otherTeacherCtx, page: otherTeacherPage } = await loginAs('math@demo.ru'))
 })
 
 test.afterAll(async () => {
-  await teacherCtx.close()
-  await otherTeacherCtx.close()
-  await studentCtx.close()
-  await otherStudentCtx.close()
+  await request?.dispose()
+  await teacherCtx?.close()
+  await otherTeacherCtx?.close()
+  await studentCtx?.close()
+  await otherStudentCtx?.close()
 })
 
 test.describe.configure({ mode: 'serial' })

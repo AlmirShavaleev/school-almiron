@@ -41,7 +41,11 @@ vi.mock('@/components/courseProgram/SolutionReferencePanel', () => ({
 }))
 
 vi.mock('@/components/SubmissionReviewer', () => ({
-  default: () => <div data-testid="submission-reviewer" />,
+  default: ({ onPublishReadyChange }: { onPublishReadyChange?: (ready: boolean) => void }) => (
+    <button type="button" data-testid="submission-reviewer" onClick={() => onPublishReadyChange?.(true)}>
+      Просмотрщик готов
+    </button>
+  ),
 }))
 
 vi.mock('@/components/ui/SignedFileLink', () => ({
@@ -115,9 +119,13 @@ describe('три колонки на экране проверки', () => {
     expect(within(side).getByTestId('solution-reference-block')).toBeInTheDocument()
   })
 
-  it('§226. Форма вердикта — нижней строкой во всю ширину, вне колонок', () => {
+  it('форма вердикта появляется под колонками после готовности просмотрщика', async () => {
     renderStaff()
     const bar = screen.getByTestId('review-bar')
+    expect(within(bar).getByRole('status')).toHaveTextContent('Подготовка проверки…')
+    expect(within(bar).queryByTestId('verdict-bar')).not.toBeInTheDocument()
+
+    fireEvent.click(await screen.findByTestId('submission-reviewer'))
     expect(within(bar).getByTestId('verdict-bar')).toBeInTheDocument()
     expect(screen.getByTestId('attempt-split-row').contains(bar)).toBe(false)
   })

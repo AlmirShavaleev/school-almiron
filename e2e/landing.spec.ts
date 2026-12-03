@@ -10,6 +10,10 @@ import path from 'path'
 
 const TITLE = 'Дай мне 6 аргументов — и ты поймёшь, почему эта платформа тебе подходит'
 
+test.beforeEach(async ({ page }) => {
+  await page.route('**/rest/v1/rpc/subscription_enabled', route => route.fulfill({ json: true }))
+})
+
 async function openLanding(page: Page, url = '/') {
   await page.goto(url)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(TITLE)

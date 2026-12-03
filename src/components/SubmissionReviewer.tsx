@@ -166,6 +166,7 @@ interface BaseProps {
    * ученик не получил вердикт без пометок, на которые тот ссылается.
    */
   publishRef?: MutableRefObject<((targetStatus?: 'checked' | 'revision', options?: PublishOptions) => Promise<boolean>) | null>
+  onPublishReadyChange?: (ready: boolean) => void
   /**
    * Императивный перенос готовых рамок в разбор — им пользуется панель
    * черновика ИИ. Возвращает, сколько рамок реально легло на страницы.
@@ -521,6 +522,7 @@ export function SubmissionReviewer({
   onPublish,
   onPublishComplete,
   publishRef,
+  onPublishReadyChange,
   importRegionsRef,
   dedupeFramesRef,
   onDuplicateFramesChange,
@@ -1574,6 +1576,11 @@ export function SubmissionReviewer({
     publishRef.current = publish
     return () => { publishRef.current = null }
   })
+
+  useEffect(() => {
+    onPublishReadyChange?.(true)
+    return () => onPublishReadyChange?.(false)
+  }, [onPublishReadyChange])
 
   /**
    * Перенести чужие рамки в разбор (сейчас — черновик ИИ).

@@ -387,6 +387,7 @@ export function AttemptAnnotationOverlay({
   onClose: () => void
 }) {
   const publishRef = useRef<((targetStatus?: 'checked' | 'revision', options?: PublishOptions) => Promise<boolean>) | null>(null)
+  const [publishReady, setPublishReady] = useState(false)
   /** Заполняет аннотатор; читает кнопка «Скачать PDF» в момент нажатия. */
   const exportSourceRef = useRef<(() => AttemptExportSnapshot) | null>(null)
   // Мягкая защита = тот же режим чтения, что и обычный readOnly: рисовать
@@ -674,6 +675,7 @@ export function AttemptAnnotationOverlay({
               publishButtonLabel={publishButtonLabel}
               hideToolbarPublish={hideToolbarPublish}
               publishRef={publishRef}
+              onPublishReadyChange={setPublishReady}
               importRegionsRef={importRegionsRef}
               dedupeFramesRef={dedupeFramesRef}
               onDuplicateFramesChange={onDuplicateFramesChange}
@@ -980,7 +982,9 @@ export function AttemptAnnotationOverlay({
             data-testid="review-bar"
             className="sticky bottom-0 z-30 mt-auto shrink-0 border-t border-graphite-200 bg-white px-4 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-[0_-6px_16px_rgba(31,85,224,0.06)] lg:static lg:px-6 lg:shadow-none"
           >
-            {reviewBar(context)}
+            {paths.length === 0 || publishReady
+              ? reviewBar(context)
+              : <p role="status" className="text-sm text-graphite-600">Подготовка проверки…</p>}
           </div>
         )}
       </div>

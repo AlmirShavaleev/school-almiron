@@ -159,6 +159,7 @@ export const VariantDocument = forwardRef<HTMLDivElement, Props>(
                     {isFirstWorksheetPageWithHeader && headerBlock}
                     {showNumbers && <p className="print-task-number">Задание {num}</p>}
                     <p className="print-task-unavailable">Задача недоступна</p>
+                    {isWorksheet && <WorksheetGrid linesX={worksheetGridLinesX} linesY={worksheetGridLinesY} />}
                   </div>
                 )
               }

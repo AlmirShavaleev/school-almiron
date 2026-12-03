@@ -1,4 +1,4 @@
-import { test, expect, chromium, type BrowserContext } from '@playwright/test'
+import { test, expect, type BrowserContext } from '@playwright/test'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import fs from 'fs'
 import path from 'path'
@@ -230,23 +230,24 @@ test.afterAll(async () => {
 
 // ─── Test ─────────────────────────────────────────────────────────────────────
 
-test('teacher assigns homework, student submits/revises/is graded, and the grade shows up in journal', async () => {
+test('teacher assigns homework, student submits/revises/is graded, and the grade shows up in journal', async ({ browser, baseURL }) => {
   test.slow()
   test.setTimeout(300_000)
 
   if (!seed) throw new Error('Seed did not run — course/topic fixture is missing')
   const { courseId, topicId, topicTitle } = seed
 
-  const browser = await chromium.launch()
   let teacherCtx: BrowserContext | null = null
   let studentCtx: BrowserContext | null = null
 
   try {
-    teacherCtx = await browser.newContext({ storageState: AUTH_FILE })
-    studentCtx = await browser.newContext({ storageState: { cookies: [], origins: [] } })
+    teacherCtx = await browser.newContext({ baseURL, storageState: AUTH_FILE })
+    studentCtx = await browser.newContext({ baseURL, storageState: { cookies: [], origins: [] } })
 
     const teacherPage = await teacherCtx.newPage()
     const studentPage = await studentCtx.newPage()
+    teacherPage.setDefaultTimeout(15_000)
+    studentPage.setDefaultTimeout(15_000)
     teacherPage.on('dialog', d => d.accept())
     studentPage.on('dialog', d => d.accept())
 
@@ -266,42 +267,32 @@ test('teacher assigns homework, student submits/revises/is graded, and the grade
     })
 
     await test.step('teacher: open topic materials and publish the homework', async () => {
-      // Смена вкладки — кликом, не через goto: гидратация из URL одноразовая.
-      await teacherPage.locator('[data-testid="course-tab-program"]').click()
-
-      const topicRow = teacherPage.locator('[data-testid="program-topic-row"]').filter({ hasText: topicTitle })
-      await expect(topicRow).toBeVisible({ timeout: 15_000 })
-      await topicRow.click()
+      await teacherPage.getByRole('tab', { name: 'Материалы', exact: true }).click({ timeout: 15_000 })
+      await teacherPage.getByText(topicTitle, { exact: true }).click({ timeout: 15_000 })
 
       const modal = teacherPage.locator('[data-testid="topic-materials-modal"]')
       await expect(modal).toBeVisible({ timeout: 10_000 })
 
-      await teacherPage.locator('[data-testid="topic-tile-hw"]').click()
+      await modal.getByTestId('topic-tile-homework').click({ timeout: 10_000 })
+      const issueState = modal.getByTestId('homework-issue-state')
+      await expect(issueState).not.toHaveAttribute('data-state', 'issued')
 
       // Дедлайн +7 дней от сегодня, формат YYYY-MM-DD.
       const due = new Date()
       due.setDate(due.getDate() + 7)
       const dueStr = due.toISOString().slice(0, 10)
 
-      // Публикация должна быть недоступна, пока не загружен файл задания.
-      const publishToggle = teacherPage.locator('[data-testid="hw-publish-toggle"]')
-      await expect(publishToggle).toBeDisabled()
+      const chooser = teacherPage.waitForEvent('filechooser', { timeout: 10_000 })
+      await modal.getByRole('button', { name: /Прикрепить PDF или картинки/ }).click({ timeout: 10_000 })
+      await (await chooser).setFiles(HOMEWORK_PDF)
+      await expect(modal.getByText(path.basename(HOMEWORK_PDF), { exact: true })).toBeVisible({ timeout: 15_000 })
 
-      await teacherPage.locator('[data-testid="hw-task-files-input"]').setInputFiles(HOMEWORK_PDF)
-      await expect(teacherPage.locator('[data-testid="hw-task-file"]')).toHaveCount(1, { timeout: 15_000 })
+      await modal.getByLabel('Шкала баллов').selectOption('five', { timeout: 10_000 })
+      await modal.getByLabel('Дедлайн').fill(dueStr, { timeout: 10_000 })
 
-      await teacherPage.getByLabel('Шкала баллов').selectOption('five')
-      await teacherPage.getByLabel('Дедлайн').fill(dueStr)
-
-      await expect(publishToggle).toBeEnabled({ timeout: 10_000 })
-      await publishToggle.click()
-
-      // Свежий курс — учеников ещё нет, ждём предупреждение «Оповещать некого…».
-      const notify = teacherPage.locator('[data-testid="hw-notify-message"]')
-      await expect(notify).toBeVisible({ timeout: 15_000 })
-      await expect(notify).toHaveAttribute('data-tone', 'warning')
-      await expect(notify).toContainText('Оповещать некого')
-      await expect(publishToggle).toHaveAttribute('data-published', 'true')
+      const topicOpen = modal.getByTestId('topic-open-toggle')
+      if (await topicOpen.getAttribute('aria-checked') === 'false') await topicOpen.click({ timeout: 10_000 })
+      await expect(issueState).toHaveAttribute('data-state', 'issued', { timeout: 15_000 })
 
       await teacherPage.locator('[data-testid="topic-modal-close"]').click()
       await expect(modal).toHaveCount(0)
@@ -354,24 +345,28 @@ test('teacher assigns homework, student submits/revises/is graded, and the grade
       await card.click()
       const review = teacherPage.locator('[data-testid="attempt-annotation-overlay"]')
       await expect(review).toBeVisible({ timeout: 20_000 })
+      await expect(review.getByTestId('review-page-1')).toBeVisible({ timeout: 20_000 })
 
+      await review.getByTestId('review-comment-edit').click()
       await review.locator('[data-testid="review-comment-input"]').fill('Перерисуй график, задача 2')
       await review.locator('[data-testid="review-return-button"]').click()
-      await expect(review).toHaveCount(0, { timeout: 15_000 })
+      try {
+        await expect(review).toHaveCount(0, { timeout: 15_000 })
+      } catch (error) {
+        const messages = await review.locator('.bg-red-50').allTextContents()
+        if (messages.length) throw new Error(messages.join(' '))
+        throw error
+      }
       await expect(card).toHaveCount(0, { timeout: 15_000 })
     })
 
     await test.step('student: see the revision request and resubmit', async () => {
       await studentPage.reload()
 
-      const returnedRow = studentPage.locator('[data-testid="hw-attempt-row"][data-status="returned_for_revision"]')
-      await expect(returnedRow).toBeVisible({ timeout: 20_000 })
-      await expect(returnedRow.locator('[data-testid="hw-review-comment"]')).toContainText('Перерисуй график, задача 2')
-
-      const startBtn = studentPage.locator('[data-testid="hw-start-attempt"]')
-      await expect(startBtn).toBeVisible({ timeout: 10_000 })
-      await expect(startBtn).toHaveText('Сдать заново')
-      await startBtn.click()
+      const feedback = studentPage.getByTestId('attempt-feedback')
+      await expect(feedback.getByTestId('feedback-hero')).toContainText('На доработке', { timeout: 20_000 })
+      await expect(feedback.getByTestId('feedback-message')).toContainText('Перерисуй график, задача 2')
+      await feedback.getByRole('button', { name: 'Исправить и сдать заново' }).click()
 
       await studentPage.locator('[data-testid="hw-attempt-file-input"]').setInputFiles(HOMEWORK_PDF)
       const submitBtn = studentPage.locator('[data-testid="hw-submit-attempt"]')
@@ -389,19 +384,20 @@ test('teacher assigns homework, student submits/revises/is graded, and the grade
       await card.click()
       const review = teacherPage.locator('[data-testid="attempt-annotation-overlay"]')
       await expect(review).toBeVisible({ timeout: 20_000 })
+      await expect(review.getByTestId('review-page-1')).toBeVisible({ timeout: 20_000 })
 
-      await review.locator('[data-testid="review-score-input"]').fill('4')
+      await review.getByTestId('review-grade-4').click()
       await review.locator('[data-testid="review-accept-button"]').click()
       await expect(review).toHaveCount(0, { timeout: 15_000 })
       await expect(card).toHaveCount(0, { timeout: 15_000 })
     })
 
-    await test.step('student: see the grade and comment on the topic page', async () => {
+    await test.step('student: see the accepted grade on the topic page', async () => {
       await studentPage.reload()
 
-      await expect(studentPage.locator('[data-testid="hw-grade"]')).toContainText('4 / 5', { timeout: 20_000 })
-      await expect(studentPage.locator('[data-testid="hw-attempt-row"][data-status="accepted"]')).toBeVisible()
-      await expect(studentPage.getByText('Принято', { exact: true }).first()).toBeVisible()
+      const feedback = studentPage.getByTestId('attempt-feedback')
+      await expect(feedback.getByTestId('feedback-score')).toHaveText(/^4\s*из 5$/, { timeout: 20_000 })
+      await expect(feedback.getByTestId('feedback-hero')).toContainText('Принято')
     })
 
     await test.step('student: see the grade in the progress journal', async () => {
@@ -414,6 +410,5 @@ test('teacher assigns homework, student submits/revises/is graded, and the grade
   } finally {
     await teacherCtx?.close()
     await studentCtx?.close()
-    await browser.close()
   }
 })

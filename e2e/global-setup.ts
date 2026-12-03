@@ -43,7 +43,8 @@ async function createPdfFixtures(): Promise<PdfFixtures> {
       title:    `PDF single task (${runTag})`,
       subject:  'Математика',
       workType: 'custom',
-      taskIds:  MIXED_TASK_IDS.slice(0, 1),
+      // This task is visible to the physics demo teacher in the catalog.
+      taskIds:  [MIXED_TASK_IDS[2]],
     }),
     createFixture({
       title:    `PDF 15 mixed tasks (${runTag})`,
