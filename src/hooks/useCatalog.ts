@@ -695,13 +695,16 @@ const restoredPhysicsSessions = new Set([
   '241059', '241060', '275635', '275636', '276251', '276252', '276267', '276268',
   '282566', '282567', '290130', '290241', '290642', '291279', '291280', '292010',
   '292011', '330821', '330854', '338894', '338895', '379701', '379702', '382170',
-  '382171',
+  '382171', '150717', '273647', '273648',
 ])
+
+// This archived solution still has missing SVG originals. Only its verified graph is local.
+const restoredPhysicsFiles = new Set(['physics-ege/150718/f-29-3-pict64.png'])
 
 export function getAssetUrl(storagePath: string): string {
   const decoded = safeDecodeStoragePath(storagePath)
   const session = /^physics-ege\/(\d+)\/[^/]+$/.exec(decoded)?.[1]
-  const baseUrl = session && restoredPhysicsSessions.has(session)
+  const baseUrl = restoredPhysicsFiles.has(decoded) || (session && restoredPhysicsSessions.has(session))
     ? `${import.meta.env.BASE_URL}assets/physics-legacy-v1`
     : ASSETS_BASE_URL
   if (baseUrl) {

@@ -1,3 +1,4 @@
+import { useScreenReadyTiming } from '@/hooks/useScreenReadyTiming'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, Navigate } from 'react-router-dom'
 import { useAuthStore } from '@/store/authStore'
@@ -98,6 +99,8 @@ export function StudentDashboard() {
   const ranges = useMyForecastRanges(ENABLE_HEAVY_STUDENT_HOME_STATS && forecastSubjects.length > 0 && goals !== null, goals?.forecast)
 
   const mySubs = useMySubscriptionsLite(subscriptionsOn.enabled)
+
+  useScreenReadyTiming('home', !!profile?.id && !dashboard.loading && !path.data?.onboarding.needed)
 
   if (path.data?.onboarding.needed) return <Navigate to="/start" replace />
 

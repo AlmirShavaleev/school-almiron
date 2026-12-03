@@ -1,3 +1,4 @@
+import { useScreenReadyTiming } from '@/hooks/useScreenReadyTiming'
 import { useState, useEffect, useMemo } from 'react'
 import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -415,7 +416,12 @@ function ViewToggle({ view, onChange }: { view: CourseView; onChange: (v: Course
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export function StudentCoursePage() {
-  const { groupId }  = useParams<{ groupId?: string }>()
+  const { groupId } = useParams<{ groupId?: string }>()
+  const profileId = useAuthStore(s => s.profile?.id ?? null)
+  return <StudentCourseContent key={`${profileId}:${groupId}`} groupId={groupId} />
+}
+
+function StudentCourseContent({ groupId }: { groupId?: string }) {
   const navigate     = useNavigate()
   const preview      = usePreviewMode()
   const { course, modules: programModules, mockExams = [], courseLocks, loading, error } = useStudentCourseProgram(groupId)
@@ -559,6 +565,8 @@ export function StudentCoursePage() {
     const idx = mod ? mod.topics.findIndex(t => t.id === n.topicId) : -1
     return { title: n.title, href: continueHref(groupId, n), where: mod ? `${mod.title} · урок ${idx + 1}` : n.moduleTitle }
   })()
+
+  useScreenReadyTiming('course', !preview && !loading && !!course && !error)
 
   if (loading) return (
     <div className="flex items-center justify-center h-64 text-gray-400 gap-2">

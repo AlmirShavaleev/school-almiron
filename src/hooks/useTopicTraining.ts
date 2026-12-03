@@ -29,7 +29,9 @@ const TRAINING_COLUMNS =
  * скрытых нужен персоналу — переключателю в редакторе и предпросмотру.
  */
 export function useTopicTraining(topicId: string | null | undefined) {
-  const profileId = useAuthStore(s => s.profile?.id ?? null)
+  const profile = useAuthStore(s => s.profile)
+  const profileId = profile?.id ?? null
+  const readHiddenSubtopics = profile?.role !== 'student'
   const [rows, setRows] = useState<TrainingItemRow[]>([])
   const [hidden, setHidden] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
@@ -50,9 +52,9 @@ export function useTopicTraining(topicId: string | null | undefined) {
         .eq('topic_id', topicId)
         .eq('track', TRAINING_TRACK)
         .order('position', { ascending: true }),
-      db.from('topic_subtopic_hidden')
-        .select('subtopic_code')
-        .eq('topic_id', topicId),
+      readHiddenSubtopics
+        ? db.from('topic_subtopic_hidden').select('subtopic_code').eq('topic_id', topicId)
+        : { data: [] },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- ответы нетипизированного клиента
     ]).then(([itemsRes, hiddenRes]: any[]) => {
       if (cancelled) return
@@ -69,7 +71,7 @@ export function useTopicTraining(topicId: string | null | undefined) {
     })
 
     return () => { cancelled = true }
-  }, [topicId])
+  }, [topicId, profileId, readHiddenSubtopics])
 
   const subtopics: TrainingSubtopic[] = useMemo(() => buildTrainingSubtopics(rows, hidden), [rows, hidden])
 

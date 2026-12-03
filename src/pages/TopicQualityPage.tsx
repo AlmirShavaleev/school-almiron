@@ -4,7 +4,7 @@ import { AlertCircle, ChevronDown, ChevronRight, Download, Loader2, Star } from 
 import { useCourseProgram, type Module } from '@/hooks/useCourseProgram'
 import { fetchTopicRatingsSummary, formatTopicRatingAvg, type TopicRatingSummary } from '@/lib/topicRatings'
 import {
-  buildQualityRows, feedbackCsv, fetchCourseFeedback, sortByProblem,
+  buildQualityRows, feedbackCsv, fetchCourseFeedback, sortByProblem, topicFeedbackEnabled,
   type FeedbackRow, type QualityRow,
 } from '@/lib/topicFeedback'
 import { plural } from '@/lib/plural'
@@ -24,6 +24,19 @@ import { cn } from '@/utils/cn'
  * персоналу курса.
  */
 export function TopicQualityPage() {
+  if (!topicFeedbackEnabled()) {
+    return (
+      <div className="space-y-3">
+        <h1 className="text-2xl font-bold text-gray-900">Качество уроков</h1>
+        <p>Опросы по урокам пока недоступны.</p>
+        <Link className="font-semibold text-primary-700 hover:underline" to="/topic-ratings">Открыть оценки уроков</Link>
+      </div>
+    )
+  }
+  return <TopicQualityReport />
+}
+
+function TopicQualityReport() {
   const { courses, loading: coursesLoading, loadModules } = useCourseProgram()
   const [params, setParams] = useSearchParams()
   const [expanded, setExpanded] = useState<string | null>(null)
