@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import {
   aiErrorMessage,
@@ -21,6 +21,7 @@ export function useHomeworkAiCheck(attemptId: string | null) {
   const [loading, setLoading] = useState(false)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const invoking = useRef(false)
 
   const load = useCallback(async (id: string) => {
     // Последний прогон, а не все: перепроверок может быть несколько, но
@@ -43,10 +44,11 @@ export function useHomeworkAiCheck(attemptId: string | null) {
     // без причины, а перезапустить проверку мешает уникальный индекс на
     // активную задачу. Зовём сторожа и перечитываем — но только когда есть
     // что чинить, чтобы не ходить в базу лишний раз на каждом открытии.
-    if (latest && (latest.status === 'pending' || latest.status === 'processing')) {
-      const { error: sweepErr } = await supabase
+    if (latest && isRunning(latest) && Date.now() - Date.parse(latest.started_at ?? latest.created_at) > 300_000) {
+      const { data: recovered, error: sweepErr } = await supabase
         .rpc('topic_homework_ai_expire_stale_jobs', { p_attempt_ids: [id] })
-      if (!sweepErr) latest = await fetchLatest()
+      if (sweepErr) throw new Error(sweepErr.message)
+      if (recovered) latest = await fetchLatest()
     }
 
     setJob(latest)
@@ -78,6 +80,14 @@ export function useHomeworkAiCheck(attemptId: string | null) {
     return () => { cancelled = true }
   }, [attemptId, load])
 
+  useEffect(() => {
+    if (!attemptId || running || job?.attempt_id !== attemptId || !isRunning(job)) return
+    const timer = window.setInterval(() => {
+      void load(attemptId).catch(e => setError(aiErrorMessage(e?.message)))
+    }, 5_000)
+    return () => window.clearInterval(timer)
+  }, [attemptId, job, load, running])
+
   /**
    * Запускает проверку и дожидается результата.
    *
@@ -87,7 +97,8 @@ export function useHomeworkAiCheck(attemptId: string | null) {
    * проверка станет фоновой при сдаче.
    */
   const runCheck = useCallback(async () => {
-    if (!attemptId || running) return
+    if (!attemptId || invoking.current) return
+    invoking.current = true
     setRunning(true)
     setError(null)
     try {
@@ -112,9 +123,10 @@ export function useHomeworkAiCheck(attemptId: string | null) {
       // преподаватель видел причину и в панели, а не только всплывающей строкой.
       try { await load(attemptId) } catch { /* уже показали ошибку */ }
     } finally {
+      invoking.current = false
       setRunning(false)
     }
-  }, [attemptId, running, load])
+  }, [attemptId, load])
 
   const markAccepted = useCallback(async (jobId: string) => {
     const { error: err } = await supabase.rpc('topic_homework_ai_mark_accepted', { p_job_id: jobId })

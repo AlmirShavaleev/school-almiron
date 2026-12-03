@@ -73,7 +73,7 @@ async function runDaily(profile: string | null = null) {
 beforeAll(async () => {
   db = new PGlite()
   await db.exec(STUBS)
-  await db.exec(readFileSync(path.resolve(__dirname, '../../../supabase/migrations/PENDING_score_forecast.sql'), 'utf8'))
+  await db.exec(readFileSync(path.resolve(__dirname, '../../../supabase/migrations/20261203202112_student_score_forecast.sql'), 'utf8'))
   await db.exec(`
     insert into profiles values ('${TEACHER}', 'Учитель', 'teacher'), ('${KID}', 'Аня', 'student'), ('${STRANGER}', 'Чужой', 'teacher'),
                                 ('${OTHER_KID}', 'Петя', 'student'), ('${IDLE}', 'Без курса', 'student');

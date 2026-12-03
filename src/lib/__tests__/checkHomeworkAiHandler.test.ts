@@ -73,6 +73,7 @@ function post(body: unknown, headers: Record<string, string> = {}): Request {
 }
 
 const touched = (target: string) => state.db.filter(c => c.target === target)
+const completed = () => (touched('topic_homework_ai_finish')[0]?.ops[0][1] ?? {}) as { p_result: Record<string, unknown>; p_findings: unknown[] }
 const firstOp = (c: DbCall) => c.ops[0]?.[0]
 const writes = () => state.db.filter(c => ['insert', 'update', 'upsert', 'delete'].includes(String(firstOp(c))))
 
@@ -86,13 +87,13 @@ describe('боевой путь (без benchmark)', () => {
     expect(await res.json()).toEqual({ job_id: 'job-1', findings: 1 })
 
     const rpc = state.db.filter(c => c.kind === 'rpc')
-    expect(rpc).toEqual([{ client: 'user', kind: 'rpc', target: 'topic_homework_ai_request_check', ops: [['call', { p_attempt_id: ATTEMPT_ID }]] }])
+    expect(rpc.filter(c => c.client === 'user')).toEqual([{ client: 'user', kind: 'rpc', target: 'topic_homework_ai_request_check', ops: [['call', { p_attempt_id: ATTEMPT_ID }]] }])
 
     const jobs = touched('topic_homework_ai_jobs')
-    expect(jobs.map(c => (c.ops[0][1] as Record<string, unknown>).status)).toEqual(['processing', 'done'])
-    const done = jobs[1].ops[0][1] as Record<string, unknown>
+    expect(jobs.map(c => (c.ops[0][1] as Record<string, unknown>).status)).toEqual(['processing'])
+    const done = completed().p_result
     expect(done).toMatchObject({
-      status: 'done', provider: 'openrouter.ai', model: 'google/gemini-3.8-flash',
+      provider: 'openrouter.ai', model: 'google/gemini-3.8-flash',
       readable: true, suggested_score: 3, dropped_findings: 2, input_tokens: 1200, output_tokens: 340,
       reference_state: 'missing', worksheet_state: 'missing',
     })
@@ -101,15 +102,13 @@ describe('боевой путь (без benchmark)', () => {
     // В боевой ai_jobs вердикта «после заполнения» нет — это поле только замера.
     expect(done.tasks as object[]).not.toContainEqual(expect.objectContaining({ seeded_verdict: expect.anything() }))
 
-    const findings = touched('topic_homework_ai_findings')
-    expect(findings).toHaveLength(1)
-    expect(findings[0].ops[0][1]).toEqual([expect.objectContaining({ job_id: 'job-1', file_id: 'file-1', page: 1, task: '2', category: 'calc' })])
+    expect(completed().p_findings).toEqual([expect.objectContaining({ file_id: 'file-1', page: 1, task: '2', category: 'calc' })])
 
     expect(touched('ai_benchmark_results')).toHaveLength(0)
     expect(state.fetches).toHaveLength(1)
     const call = state.fetches[0]
     expect(call.url).toBe('https://openrouter.ai/api/v1/chat/completions')
-    expect(call.hasSignal).toBe(false)
+    expect(call.hasSignal).toBe(true)
     expect(call.headers.Authorization).toBe(`Bearer ${ENV.AI_API_KEY}`)
     expect(Object.keys(call.body as object)).toEqual(['model', 'messages', 'response_format', 'max_tokens'])
     expect(call.body).toMatchObject({ model: 'google/gemini-3.8-flash', response_format: { type: 'json_object' }, max_tokens: 16000 })
@@ -130,7 +129,7 @@ describe('боевой путь (без benchmark)', () => {
     const res = await handler(post({ attempt_id: ATTEMPT_ID }))
     expect(await res.json()).toEqual({ job_id: 'job-1', findings: 1 })
     expect(JSON.stringify(state.fetches[0].body)).toContain('Задание №2')
-    expect(touched('topic_homework_ai_jobs')[1].ops[0][1]).toMatchObject({
+    expect(completed().p_result).toMatchObject({
       tasks: [
         expect.objectContaining({ no: '2', verdict: 'wrong' }),
         expect.objectContaining({ no: '4', verdict: 'unchecked', note: 'Решение не приложено' }),
@@ -177,6 +176,40 @@ describe('боевой путь (без benchmark)', () => {
     expect(await res.json()).toEqual({ error: 'Модель отказала: 502 upstream down', job_id: 'job-1' })
     const last = touched('topic_homework_ai_jobs').at(-1)!.ops[0][1]
     expect(last).toMatchObject({ status: 'failed', last_error: 'Модель отказала: 502 upstream down' })
+  })
+
+  it('402 закрывает задачу без повторного обращения к OpenRouter', async () => {
+    state.model = { status: 402, body: { error: { message: 'Insufficient credits' } } }
+    const response = await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('OpenRouter 402') })
+    expect(state.fetches).toHaveLength(1)
+    expect(touched('topic_homework_ai_jobs').at(-1)?.ops[0][1]).toMatchObject({ status: 'failed' })
+    expect(touched('topic_homework_ai_finish')).toHaveLength(0)
+  })
+
+  it('429 повторяется один раз в рамках той же заявки и сохраняет результат один раз', async () => {
+    state.model = { status: 429, headers: { 'Retry-After': '0' }, body: {} }
+    state.nextModel = { status: 200, body: modelAnswer() }
+    const response = await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(await response.json()).toMatchObject({ findings: 1 })
+    expect(state.fetches).toHaveLength(2)
+    expect(touched('topic_homework_ai_request_check')).toHaveLength(1)
+    expect(touched('topic_homework_ai_finish')).toHaveLength(1)
+  })
+
+  it('длинный Retry-After освобождает задачу и сообщает время повторной попытки', async () => {
+    state.model = { status: 429, headers: { 'Retry-After': '60' }, body: {} }
+    const response = await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('через 60 с') })
+    expect(state.fetches).toHaveLength(1)
+    expect(touched('topic_homework_ai_jobs').at(-1)?.ops[0][1]).toMatchObject({ status: 'failed' })
+  })
+
+  it('просроченная заявка не выдаётся за завершённую', async () => {
+    state.finish = { data: false, error: null }
+    const response = await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(await response.json()).toEqual({ job_id: 'job-1', skipped: 'claim_expired' })
+    expect(touched('topic_homework_ai_jobs')).toHaveLength(1)
   })
 })
 
@@ -321,16 +354,16 @@ describe('01.10: перепроверка очереди сервером (queue
     const res = await handler(post({ ...QUEUE, model: 'google/gemini-3.8-flash' }, SECRET))
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ job_id: 'job-q', findings: 1 })
-    expect(state.db.filter(c => c.kind === 'rpc')).toHaveLength(0)
+    expect(state.db.filter(c => c.kind === 'rpc' && c.client === 'user')).toHaveLength(0)
     const jobs = touched('topic_homework_ai_jobs')
     const insert = jobs.find(c => firstOp(c) === 'insert')!
     expect(insert.client).toBe('service')
     expect(insert.ops[0][1]).toEqual({ attempt_id: ATTEMPT_ID, requested_by: null })
     const done = jobs.filter(c => firstOp(c) === 'update').map(c => c.ops[0][1] as Record<string, unknown>)
-    expect(done.map(d => d.status)).toEqual(['processing', 'done'])
-    expect(done[1]).toMatchObject({ model: 'google/gemini-3.8-flash' })
+    expect(done.map(d => d.status)).toEqual(['processing'])
+    expect(completed().p_result).toMatchObject({ model: 'google/gemini-3.8-flash' })
     expect(state.fetches[0].body).toMatchObject({ model: 'google/gemini-3.8-flash', max_tokens: 16000 })
-    expect(touched('topic_homework_ai_findings')).toHaveLength(1)
+    expect(completed().p_findings).toHaveLength(1)
     expect(touched('ai_benchmark_results')).toHaveLength(0)
   })
 
@@ -403,8 +436,7 @@ describe('§260: баллы по критериям учителя', () => {
     state.tables.topic_material_items = [{ id: 'm-1', title: 'Ответы и критерии', content: CRITERIA, kind: 'text' }]
   }
 
-  const doneUpdate = () => touched('topic_homework_ai_jobs').filter(c => firstOp(c) === 'update')
-    .map(c => c.ops[0][1] as Record<string, unknown>).find(d => d.status === 'done')!
+  const doneUpdate = () => completed().p_result
 
   it('критерии дошли: промпт просит баллы и таблицу, сумма и оценка — кодом, столбцы §260 в записи', async () => {
     withCriteria()

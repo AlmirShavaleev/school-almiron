@@ -35,7 +35,9 @@ export interface HarnessState {
   /** Ошибка записи по таблице (insert/update/upsert). */
   writeErrors: Record<string, { message: string } | undefined>
   /** Ответ модели на /chat/completions. */
-  model: { status: number; body: unknown } | { throws: Error }
+  model: { status: number; body: unknown; headers?: Record<string, string> } | { throws: Error }
+  nextModel?: HarnessState['model']
+  finish?: { data: boolean | null; error: { message: string } | null }
   db: DbCall[]
   fetches: FetchCall[]
 }
@@ -51,6 +53,8 @@ function freshState(): HarnessState {
     tables: {},
     writeErrors: {},
     model: { status: 200, body: {} },
+    nextModel: undefined,
+    finish: undefined,
     db: [],
     fetches: [],
   }
@@ -109,6 +113,7 @@ export function fakeCreateClient(_url: string, key: string) {
     },
     rpc(name: string, args: unknown) {
       state.db.push({ client, kind: 'rpc', target: name, ops: [['call', args]] })
+      if (name === 'topic_homework_ai_finish') return Promise.resolve(state.finish ?? { data: true, error: null })
       return Promise.resolve(state.rpc)
     },
     storage: {
@@ -138,10 +143,15 @@ export async function fakeFetch(input: string | URL | Request, init?: RequestIni
   const url = String(input instanceof Request ? input.url : input)
   const raw = typeof init?.body === 'string' ? init.body : null
   state.fetches.push({ url, headers: headersOf(init), body: raw ? JSON.parse(raw) : null, hasSignal: !!init?.signal })
-  if ('throws' in state.model) throw state.model.throws
-  return new Response(JSON.stringify(state.model.body), {
-    status: state.model.status,
-    headers: { 'Content-Type': 'application/json' },
+  const answer = state.model
+  if (state.nextModel) {
+    state.model = state.nextModel
+    state.nextModel = undefined
+  }
+  if ('throws' in answer) throw answer.throws
+  return new Response(JSON.stringify(answer.body), {
+    status: answer.status,
+    headers: { 'Content-Type': 'application/json', ...answer.headers },
   })
 }
 

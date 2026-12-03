@@ -123,6 +123,12 @@ describe('LessonDetailPage critical save guards', () => {
     rpcSpy.mockResolvedValue({ data: { allowed: true, reason: null }, error: null })
   })
 
+  it('shows a missing lesson returned as zero rows without hiding API errors', async () => {
+    fromSpy.mockImplementationOnce(() => makeChain(() => ({ data: null, error: null })))
+    renderPage()
+    expect(await screen.findByText('Урок не найден или у вас нет доступа')).toBeInTheDocument()
+  })
+
   it('does not close notes editor or show success when note update returns no row', async () => {
     renderPage()
 

@@ -220,7 +220,7 @@ export function LessonDetailPage() {
             topics(id, title, modules(title))
           `)
           .eq('id', id!)
-          .single(),
+          .maybeSingle(),
 
         supabase.from('attendance')
           .select('student_id, status, note, students(profiles(full_name, avatar_url))')
@@ -229,6 +229,11 @@ export function LessonDetailPage() {
 
       if (lRes.error) throw lRes.error
       if (cancelled) return
+      if (!lRes.data) {
+        setLesson(null)
+        setError('Урок не найден или у вас нет доступа')
+        return
+      }
 
       const l: any = lRes.data
       const built: LessonFull = {
@@ -345,7 +350,7 @@ export function LessonDetailPage() {
         .update({ notes: notesDraft.trim() || null })
         .eq('id', lesson.id)
         .select('id, notes')
-        .single()
+        .maybeSingle()
       if (error) throw error
       if (!data) throw new Error('Заметки не были сохранены')
       setLesson({ ...lesson, notes: data.notes })
@@ -373,7 +378,7 @@ export function LessonDetailPage() {
         .update({ status: 'completed', completed_at: new Date().toISOString() })
         .eq('id', lesson.id)
         .select('id, status')
-        .single()
+        .maybeSingle()
       if (error) throw error
       if (!data) throw new Error('Занятие не было отмечено завершённым')
       setLesson({ ...lesson, status: data.status })
@@ -402,7 +407,7 @@ export function LessonDetailPage() {
         .update({ status: 'cancelled' })
         .eq('id', lesson.id)
         .select('id, status')
-        .single()
+        .maybeSingle()
       if (error) throw error
       if (!data) throw new Error('Занятие не было отменено')
       setLesson({ ...lesson, status: data.status })

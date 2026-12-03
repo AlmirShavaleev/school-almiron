@@ -45,6 +45,10 @@ export function SignedFileLink({ bucket, url, className, title, children, onClic
     onClick?.(e)
     if (!url || busy) return
     setBusy(true)
+    // Reserve the tab during the click. Signing can outlast the browser's
+    // activation window, especially on mobile connections.
+    const fileTab = download ? null : window.open('about:blank', '_blank')
+    if (fileTab) fileTab.opener = null
     try {
       const downloadName = download
         ? (typeof download === 'string' ? download : fileNameFromStoragePath(url))
@@ -54,13 +58,17 @@ export function SignedFileLink({ bucket, url, className, title, children, onClic
         sensitive ? SHORT_SIGNED_URL_TTL_S : SIGNED_URL_TTL_S,
         downloadName,
       )
-      if (!signed) return
+      if (!signed) {
+        fileTab?.close()
+        return
+      }
       if (!downloadName) {
         // 15.11: на телефоне файл во второй вкладке (PDF теории) — главный
         // подозреваемый в выгрузке урока из памяти; рядом с `evicted` видно,
         // открывали ли перед этим файл и какой.
         noteUrgentNav(`file-open:${fileExtLabel(url)}`)
-        window.open(signed, '_blank', 'noopener,noreferrer')
+        if (fileTab && !fileTab.closed) fileTab.location.replace(signed)
+        else if (!fileTab) window.location.assign(signed)
         return
       }
       // Ссылка уже отдаётся с Content-Disposition: attachment, поэтому клик по
@@ -74,8 +82,9 @@ export function SignedFileLink({ bucket, url, className, title, children, onClic
       document.body.appendChild(anchor)
       anchor.click()
       anchor.remove()
-    } catch (err: any) {
-      alert(err?.message ?? 'Не удалось открыть файл')
+    } catch (err) {
+      fileTab?.close()
+      alert(err instanceof Error ? err.message : 'Не удалось открыть файл')
     } finally {
       setBusy(false)
     }

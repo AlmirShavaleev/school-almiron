@@ -76,7 +76,11 @@ async function read(fn: string, args?: Record<string, unknown>): Promise<StoredF
 }
 
 /** Свой прогноз (ученик). null — хранимого нет (функции нет или сбой). */
-export const fetchMyScoreForecast = () => read('my_score_forecast')
+export async function fetchMyScoreForecast() {
+  const rows = await read('my_score_forecast')
+  // A new installation has no snapshots until forecast-daily runs.
+  return rows?.length ? rows : null
+}
 /** Прогноз учеников курса (персонал). */
 export const fetchCourseScoreForecast = (courseId: string) => read('course_score_forecast', { p_course_id: courseId })
 /** Прогноз ученика для карточки у персонала. */

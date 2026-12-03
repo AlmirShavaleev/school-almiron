@@ -82,6 +82,7 @@ export interface AiJobRow {
   grading?: AiGrading | null
   accepted_at: string | null
   created_at: string
+  started_at?: string | null
   completed_at: string | null
 }
 
@@ -454,6 +455,8 @@ export function aiErrorMessage(raw: string | null | undefined): string {
     return 'ИИ-проверка ещё не подключена — нужен ключ модели в настройках проекта'
   }
   if (text.includes('нет файлов') || text.includes('нет фотографий') || text.includes('слишком большие')) return text
+  if (text.startsWith('OpenRouter 402:') || text.startsWith('OpenRouter 429:')) return text
+  if (/\b402\b/.test(text)) return 'OpenRouter отклонил проверку из-за баланса или бюджета ключа. Проверьте настройки оплаты.'
   if (/\b(429|quota|RESOURCE_EXHAUSTED)\b/i.test(text)) {
     return 'Лимит запросов к модели исчерпан — попробуйте позже'
   }
