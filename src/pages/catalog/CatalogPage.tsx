@@ -22,6 +22,14 @@ import { TaskContentRenderer } from '@/components/catalog/TaskContentRenderer'
 import type { CatalogSection } from '@/hooks/useCatalog'
 import { resolveTaskHtml } from '@/utils/resolveTaskHtml'
 
+export function parseTaskNumbers(value: string) {
+  return parseCatalogTaskIds(value) ?? []
+}
+
+export function isTaskNumberQuery(value: string, ids = parseTaskNumbers(value)) {
+  return ids.length > 0 && !/^\d{1,2}$/.test(value.trim())
+}
+
 function numFmt(n: number) {
   if (n >= 1000) return `${(n / 1000).toFixed(1).replace('.0', '')} тыс.`
   return String(n)
@@ -70,7 +78,8 @@ function SectionsView({ subjectSlug, examSlug, view }: { subjectSlug: string; ex
   const [filter, setFilter] = useState('')
   const [submittedIds, setSubmittedIds] = useState<number[]>([])
   const q = filter.trim().toLowerCase()
-  const taskIds = /^\d{1,2}$/.test(q) ? null : parseCatalogTaskIds(q)
+  const parsedIds = parseTaskNumbers(q)
+  const taskIds = isTaskNumberQuery(q, parsedIds) ? parsedIds : null
   const tooManyIds = (taskIds?.length ?? 0) > CATALOG_TASK_ID_LIMIT
   const taskSearch = useCatalogTaskIdSearch(submittedIds, subject, examType)
   const matchedTasks = taskSearch.data ?? []
