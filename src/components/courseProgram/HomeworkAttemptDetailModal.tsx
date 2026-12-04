@@ -193,7 +193,7 @@ export function HomeworkAttemptDetailModal({
    * черновик: в этой двери он их и рисует, и прятать до публикации значило бы
    * показывать ему меньше, чем он только что написал.
    */
-  const notesOfAttempt = useAttemptNotes(
+  const { notesOfAttempt } = useAttemptNotes(
     attemptIds,
     useCallback(
       (id: string) => splitAnnotatableFiles(files.filter(f => f.attempt_id === id))

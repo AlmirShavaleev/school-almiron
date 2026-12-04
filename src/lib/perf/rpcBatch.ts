@@ -59,6 +59,10 @@ function eligible(url: string, init: RequestInit | undefined): { fn: string; arg
   const m = u.pathname.match(/^\/rest\/v1\/rpc\/([\w-]+)$/)
   if (!m || !READ_RPC.has(m[1]) || u.search) return null
   const h = new Headers(init?.headers)
+  // Supabase sends the project key as the bearer token before a session exists.
+  // Only authenticated callers have EXECUTE on rpc_batch.
+  const bearer = h.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1]
+  if (!bearer || bearer === h.get('apikey')) return null
   // .single()/.maybeSingle(), count, head — особые форматы ответа: мимо пакета.
   if (h.has('prefer') || /vnd\.pgrst/.test(h.get('accept') ?? '')) return null
   let args: unknown = {}

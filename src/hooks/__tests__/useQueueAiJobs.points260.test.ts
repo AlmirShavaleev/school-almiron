@@ -20,7 +20,7 @@ vi.mock('@/lib/supabase', () => ({
         then: (res: any) => {
           if (table === 'topic_homework_ai_findings') return Promise.resolve({ data: [{ job_id: 'j1' }], error: null }).then(res)
           if (columns.includes('points_total') && !hasPointsColumns) {
-            return Promise.resolve({ data: null, error: { message: 'column topic_homework_ai_jobs.points_total does not exist' } }).then(res)
+            return Promise.resolve({ data: null, error: { code: '42703', message: 'column topic_homework_ai_jobs.points_total does not exist' } }).then(res)
           }
           const row: any = { id: 'j1', attempt_id: 'a1', status: 'done', suggested_score: 4, confidence: 'high', accepted_at: null, created_at: '2026-10-03T10:00:00Z' }
           if (columns.includes('points_total')) Object.assign(row, { points_total: 9, points_max: 12, grading: 'criteria' })

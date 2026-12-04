@@ -67,6 +67,17 @@ describe('batchRpc', () => {
     expect(base.mock.calls.every(c => String(c[0]) === rpc('my_work_mode'))).toBe(true)
   })
 
+  it('анонимные вызовы сразу уходят в исходные RPC со своими правами', async () => {
+    const base = vi.fn(async (_u: RequestInfo | URL) => new Response('{}'))
+    const f = batchRpc(base as typeof fetch)
+    const headers = hdr('anon')
+    await Promise.all([
+      f(rpc('my_work_mode'), { method: 'POST', headers }),
+      f(rpc('subscription_enabled'), { method: 'POST', headers }),
+    ])
+    expect(base.mock.calls.map(([url]) => url)).toEqual([rpc('my_work_mode'), rpc('subscription_enabled')])
+  })
+
   it('не из списка чтения, single() и записи — мимо пакета сразу', async () => {
     const base = vi.fn(async (_u: RequestInfo | URL, _i?: RequestInit) => new Response('{}', { status: 200 }))
     const f = batchRpc(base as unknown as typeof fetch)

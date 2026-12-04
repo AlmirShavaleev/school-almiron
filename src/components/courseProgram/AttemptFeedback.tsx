@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button'
 import { VerdictMark, MARK_OF_REVIEW_VERDICT } from '@/components/ui/VerdictMark'
 import { extractStoragePath, getSignedFileUrl } from '@/lib/storage'
 import { loadSignedPdf } from '@/hooks/useSignedPdf'
+import { useAttemptAnnotations } from '@/hooks/useAttemptNotes'
 import { plural } from '@/lib/plural'
 import { rotateRatio, rotationDegrees, type Quarter } from '@/lib/pageRotation'
 import type { ReviewTaskRow, ReviewTaskVerdict } from '@/lib/homeworkReviewTasks'
@@ -83,6 +84,7 @@ export interface OpenPageTarget {
 export interface AttemptFeedbackProps {
   homework: { title: string; due_at: string | null; grade_scale: GradeScale | null }
   attempt: TopicHomeworkAttemptRow
+  annotations?: readonly FeedbackAnnotationRow[]
   review: TopicHomeworkReviewRow | null
   files: readonly TopicHomeworkAttemptFileRow[]
   /** Таблица проверки этой попытки (§199); пусто — таблицы нет. */
@@ -102,28 +104,6 @@ export interface AttemptFeedbackProps {
 }
 
 // ─── данные ──────────────────────────────────────────────────────────────────
-
-/** Опубликованные пометки попытки — ровно то, что аннотатор покажет ученику. */
-function usePublishedAnnotations(attemptId: string) {
-  const [rows, setRows] = useState<FeedbackAnnotationRow[]>([])
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      try {
-        const { data } = await (supabase as any)
-          .from('annotation_sets')
-          .select('file_path,page,data')
-          .eq('attempt_id', attemptId)
-          .eq('status', 'published')
-        if (!cancelled) setRows(Array.isArray(data) ? data as FeedbackAnnotationRow[] : [])
-      } catch {
-        if (!cancelled) setRows([])
-      }
-    })()
-    return () => { cancelled = true }
-  }, [attemptId])
-  return rows
-}
 
 /**
  * Имя проверяющего. Читается тем же клиентом под учеником, без новых прав:
@@ -465,10 +445,11 @@ function summaryLine(rows: readonly ReviewTaskRow[]): string {
 }
 
 export function AttemptFeedback({
-  homework, attempt, review, files, rows, resubmit, resubmitNote, solution, onOpenPage, footer, today,
+  homework, attempt, annotations, review, files, rows, resubmit, resubmitNote, solution, onOpenPage, footer, today,
 }: AttemptFeedbackProps) {
   const accepted = attempt.status === 'accepted'
-  const annotationRows = usePublishedAnnotations(attempt.id)
+  const fetchedAnnotations = useAttemptAnnotations(annotations === undefined ? [attempt.id] : [])
+  const annotationRows = annotations ?? fetchedAnnotations
   const reviewerName = useReviewerName(review?.reviewer_id)
   const laptopUp = useLaptopUp()
 

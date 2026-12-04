@@ -186,6 +186,7 @@ Deno.serve(async (req) => {
 
   const admin = createClient(url, serviceKey)
   let jobId: string | null = null
+  let startedAt: string | null = null
 
   try {
     const body = await req.json().catch(() => ({}))
@@ -221,8 +222,9 @@ Deno.serve(async (req) => {
       requestedJobId = String(newJobId)
     }
 
+    startedAt = new Date().toISOString()
     const { data: claimed, error: claimError } = await admin.from('topic_homework_ai_jobs')
-      .update({ status: 'processing', started_at: new Date().toISOString() })
+      .update({ status: 'processing', started_at: startedAt })
       .eq('id', requestedJobId)
       .eq('attempt_id', attemptId)
       .eq('status', 'pending')
@@ -242,6 +244,8 @@ Deno.serve(async (req) => {
     // критерии, страницы, промпт, модель, таблица и фильтр находок.
     const check = await runCheck(admin, attemptId, { apiKey, baseUrl, model }, {
       requestBody: messages => chatRequestBody(model, messages),
+      timeoutMs: 90_000,
+      recoverProviderErrors: true,
       logTag: { model, jobId },
     })
     const { reference, worksheet, skipped, filtered, tasks, droppedFindings, readable, suggestedScore, confidence, criteriaGrade } = check
@@ -249,7 +253,6 @@ Deno.serve(async (req) => {
     const payload = check.payload
 
     const rows: Record<string, unknown>[] = filtered.kept.map((f, position) => ({
-      job_id: jobId,
       file_id: f.target.file.id,
       // Настоящий номер страницы: у фотографии 1, у PDF — та страница,
       // картинку которой мы отрисовали и показали модели.
@@ -265,14 +268,8 @@ Deno.serve(async (req) => {
       task: f.task || null,
     }))
 
-    if (rows.length > 0) {
-      const { error: insertError } = await admin.from('topic_homework_ai_findings').insert(rows)
-      if (insertError) throw new Error(`Не удалось сохранить находки: ${insertError.message}`)
-    }
-
     const usage = payload?.usage ?? {}
-    const { error: doneError } = await admin.from('topic_homework_ai_jobs').update({
-      status: 'done',
+    const result = {
       provider: providerOf(baseUrl),
       model,
       readable,
@@ -324,23 +321,28 @@ Deno.serve(async (req) => {
       // Причина «эталона нет» / «условия нет» не теряется: преподаватель видит
       // её в разборе, диагностика — здесь. Проверка при этом прошла, статус done.
       last_error: [reference.error, worksheet.error].filter(Boolean).join(' | ') || null,
-      completed_at: new Date().toISOString(),
       input_tokens: numberOrNull(usage.prompt_tokens),
       output_tokens: numberOrNull(usage.completion_tokens),
-    }).eq('id', jobId)
-    // Раньше результат этой записи не проверялся: при неизвестном столбце
-    // (миграция не применена до деплоя) задача молча зависала в processing.
+    }
+    const { data: finished, error: doneError } = await admin.rpc('topic_homework_ai_finish', {
+      p_job_id: jobId,
+      p_started_at: startedAt,
+      p_result: result,
+      p_findings: rows,
+    })
     if (doneError) throw new Error(`Не удалось сохранить результат проверки: ${doneError.message}`)
+    if (!finished) return json({ job_id: jobId, skipped: 'claim_expired' })
 
     return json({ job_id: jobId, findings: rows.length })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    if (jobId) {
-      await admin.from('topic_homework_ai_jobs').update({
+    if (jobId && startedAt) {
+      const { error: failedUpdate } = await admin.from('topic_homework_ai_jobs').update({
         status: 'failed',
         last_error: message.slice(0, 1000),
         completed_at: new Date().toISOString(),
-      }).eq('id', jobId)
+      }).eq('id', jobId).eq('status', 'processing').eq('started_at', startedAt)
+      if (failedUpdate) console.error('Не удалось закрыть задачу ИИ-проверки', { jobId, code: failedUpdate.code })
     }
     return fail(200, message, jobId)
   }
@@ -407,6 +409,7 @@ async function runCheck(
     logTag: Record<string, unknown>
     probe?: CheckProbe
     timeoutMs?: number
+    recoverProviderErrors?: boolean
   },
 ): Promise<CheckResult> {
   const { apiKey, baseUrl, model } = ai
@@ -549,7 +552,7 @@ async function runCheck(
   // Тело — `chatRequestBody` (бой; max_tokens по модели, у Gemini 16000) или
   // `benchmarkRequestBody` (замер §247); сообщения у обоих одни и те же.
   const modelStartedAt = Date.now()
-  const response = await fetch(`${baseUrl}/chat/completions`, {
+  const requestInit: RequestInit = {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,
@@ -559,14 +562,32 @@ async function runCheck(
     },
     body: JSON.stringify(opts.requestBody([{ role: 'user', content: [{ type: 'text', text: prompt }, ...content] }])),
     ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),
-  })
+  }
+  const send = () => fetch(`${baseUrl}/chat/completions`, requestInit)
+  let response = await send()
+  const recover = opts.recoverProviderErrors && providerOf(baseUrl) === 'openrouter.ai'
+  if (recover && response.status === 429) {
+    const delay = retryDelay(response.headers.get('Retry-After'))
+    if (delay <= 5_000) {
+      await response.body?.cancel()
+      await new Promise(resolve => setTimeout(resolve, delay))
+      response = await send()
+    }
+  }
 
   const payload = await response.json().catch(() => null)
   if (probe) {
     probe.payload = payload
     probe.modelMs = Date.now() - modelStartedAt
   }
-  if (!response.ok) {
+  if (recover && response.status === 402) {
+    throw new Error('OpenRouter 402: недостаточно средств или превышен бюджет ключа. Проверьте баланс и запустите проверку снова.')
+  }
+  if (recover && response.status === 429) {
+    const seconds = Math.ceil(retryDelay(response.headers.get('Retry-After')) / 1_000)
+    throw new Error(`OpenRouter 429: лимит запросов. Повторите проверку через ${seconds} с или позже.`)
+  }
+  if (!response.ok || payload?.error) {
     const detail = payload?.error?.message ?? `HTTP ${response.status}`
     throw new Error(`Модель отказала: ${response.status} ${detail}`)
   }
@@ -1383,6 +1404,14 @@ function providerOf(baseUrl: string): string {
   } catch {
     return 'unknown'
   }
+}
+
+function retryDelay(value: string | null): number {
+  if (!value?.trim()) return 2_000
+  const seconds = Number(value)
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1_000)
+  const timestamp = Date.parse(value)
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp - Date.now()) : 2_000
 }
 
 function guessMime(file: { storage_path: string; file_name: string | null }): string {

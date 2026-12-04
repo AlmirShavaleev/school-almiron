@@ -72,7 +72,10 @@ describe('submission annotation reviewer', () => {
 
     // Ученик видит рамки только для чтения и только там, где они опубликованы.
     expect(student).toContain('readOnly')
-    expect(student).toContain("eq('status', 'published')")
+    expect(student).toContain('useAttemptNotes(')
+    const notesHook = readFileSync('src/hooks/useAttemptNotes.ts', 'utf8')
+    expect(notesHook).toContain('options?.publishedOnly !== false')
+    expect(notesHook).toContain("if (publishedOnly) query.eq('status', 'published')")
 
     expect(newMigration).toContain('num_nonnulls(submission_id, attempt_id) = 1')
     expect(newMigration).toContain('annotation_sets_attempt_file_page_key')

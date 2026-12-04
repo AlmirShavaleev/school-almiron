@@ -25,7 +25,6 @@ vi.mock('@/hooks/useTopicHomework', () => ({
   }),
 }))
 vi.mock('@/hooks/useHomeworkReviewTasks', () => ({ useReviewTasksOfAttempts: () => taskRows }))
-vi.mock('@/hooks/useAttemptNotes', () => ({ useAttemptNotes: () => () => [] }))
 vi.mock('@/hooks/useSignedPdf', () => ({ loadSignedPdf: () => Promise.reject(new Error('нет')) }))
 vi.mock('@/lib/storage', () => ({
   extractStoragePath: (p: string) => p,
@@ -38,10 +37,10 @@ function chain(table: string) {
   c.then = (f: (v: unknown) => unknown) => {
     const data = table === 'annotation_sets'
       ? [
-          { attempt_id: 'att-2', file_path: 'att-2/photo-1.jpg', page: 1, status: 'published', data: { objects: [
+          { attempt_id: 'a0000000-0000-4000-8000-000000000002', file_path: 'a0000000-0000-4000-8000-000000000002/photo-1.jpg', page: 1, status: 'published', data: { objects: [
             { id: 'm1', type: 'region', category: 'error', task: '3', text: 'Задача 3: знак', rect: { x: 0.1, y: 0.3, w: 0.5, h: 0.1 } },
           ] } },
-          { attempt_id: 'att-2', file_path: 'att-2/photo-2.jpg', page: 1, status: 'published', data: { objects: [
+          { attempt_id: 'a0000000-0000-4000-8000-000000000002', file_path: 'a0000000-0000-4000-8000-000000000002/photo-2.jpg', page: 1, status: 'published', data: { objects: [
             { id: 'm2', type: 'region', category: 'inaccuracy', text: 'Задача 7: нет графика', rect: { x: 0.1, y: 0.4, w: 0.5, h: 0.1 } },
           ] } },
         ]
@@ -71,7 +70,7 @@ vi.mock('@/components/courseProgram/AttemptAnnotationOverlay', async importOrigi
 import { TopicHomeworkStudent } from '@/components/courseProgram/TopicHomeworkStudent'
 
 const attempt = (n: number, status: TopicHomeworkAttemptStatus): TopicHomeworkAttemptRow => ({
-  id: `att-${n}`, homework_id: 'hw1', student_id: 'stu', attempt_number: n, status,
+  id: `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`, homework_id: 'hw1', student_id: 'stu', attempt_number: n, status,
   submitted_at: status === 'draft' ? null : `2026-09-1${n}T06:30:00Z`, created_at: '', updated_at: '',
 })
 const review = (attemptId: string, decision: TopicHomeworkReviewRow['decision'], comment: string, score: number | null = null): TopicHomeworkReviewRow => ({
@@ -84,10 +83,10 @@ const row = (attemptId: string, no: string, verdict: ReviewTaskRow['verdict'], e
 
 beforeEach(() => {
   attempts = [attempt(1, 'returned_for_revision'), attempt(2, 'returned_for_revision')]
-  reviews = [review('att-1', 'returned_for_revision', 'Досдай задачи 7 и 9'), review('att-2', 'returned_for_revision', 'Задачи 3 и 7 — знак')]
+  reviews = [review('a0000000-0000-4000-8000-000000000001', 'returned_for_revision', 'Досдай задачи 7 и 9'), review('a0000000-0000-4000-8000-000000000002', 'returned_for_revision', 'Задачи 3 и 7 — знак')]
   taskRows = [
-    row('att-1', '3', 'wrong', 'СЕКРЕТ-1'),
-    row('att-2', '3', 'wrong', 'СЕКРЕТ-2'), row('att-2', '7', 'partial', '18 м'),
+    row('a0000000-0000-4000-8000-000000000001', '3', 'wrong', 'СЕКРЕТ-1'),
+    row('a0000000-0000-4000-8000-000000000002', '3', 'wrong', 'СЕКРЕТ-2'), row('a0000000-0000-4000-8000-000000000002', '7', 'partial', '18 м'),
   ]
   startAttempt.mockReset().mockResolvedValue('att-new')
   uploadAttemptFiles.mockClear()
@@ -124,7 +123,7 @@ describe('ДЗ ученику — разбор проверенной попыт
     })
     fireEvent.click(within(card7).getByTestId('feedback-open-page'))
     const probe = screen.getByTestId('overlay-probe')
-    expect(probe).toHaveAttribute('data-attempt', 'att-2')
+    expect(probe).toHaveAttribute('data-attempt', 'a0000000-0000-4000-8000-000000000002')
     expect(probe).toHaveAttribute('data-page', '2')
     expect(probe).toHaveAttribute('data-region', 'm2')
   })
@@ -148,7 +147,7 @@ describe('ДЗ ученику — разбор проверенной попыт
 
   it('принято и решение открыто — переход к авторскому решению', () => {
     attempts = [attempt(1, 'returned_for_revision'), attempt(2, 'accepted')]
-    reviews = [review('att-2', 'accepted', 'Молодец', 5)]
+    reviews = [review('a0000000-0000-4000-8000-000000000002', 'accepted', 'Молодец', 5)]
     const onOpenSolution = vi.fn()
     render(<TopicHomeworkStudent topicId="t1" solution={{ unlocked: true, hasSolution: true }} onOpenSolution={onOpenSolution} />)
     expect(screen.getByTestId('feedback-score')).toHaveTextContent('5из 5')
@@ -158,7 +157,7 @@ describe('ДЗ ученику — разбор проверенной попыт
 
   it('решение ещё закрыто — строки «Авторское решение» нет', () => {
     attempts = [attempt(2, 'accepted')]
-    reviews = [review('att-2', 'accepted', 'Молодец', 5)]
+    reviews = [review('a0000000-0000-4000-8000-000000000002', 'accepted', 'Молодец', 5)]
     render(<TopicHomeworkStudent topicId="t1" solution={{ unlocked: false, hasSolution: true }} onOpenSolution={vi.fn()} />)
     expect(screen.queryByTestId('feedback-solution')).not.toBeInTheDocument()
   })

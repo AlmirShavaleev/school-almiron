@@ -34,6 +34,7 @@ const CONCURRENCY = 3
 export function useQueueAiJobs(attemptIds: string[]) {
   const [jobs, setJobs] = useState<Record<string, QueueAiJob>>({})
   const [running, setRunning] = useState<Set<string>>(new Set())
+  const activeRuns = useRef(new Set<string>())
   const idsKey = attemptIds.slice().sort().join(',')
 
   const load = useCallback(async (ids: string[]) => {
@@ -50,7 +51,8 @@ export function useQueueAiJobs(attemptIds: string[]) {
     // §260. Сначала со столбцами баллов; неизвестный столбец (миграция ещё не
     // применена) — тот же запрос, что до §260: значки ИИ в списке важнее баллов.
     let { data, error } = await fetchJobs(`${JOB_COLUMNS}, ${POINTS_COLUMNS}`)
-    if (error) ({ data, error } = await fetchJobs(JOB_COLUMNS))
+    if (error?.code === '42703') ({ data, error } = await fetchJobs(JOB_COLUMNS))
+    if (error) throw new Error(error.message)
 
     const rows = (data ?? []) as unknown as {
       id: string; attempt_id: string; status: AiJobStatus
@@ -62,7 +64,7 @@ export function useQueueAiJobs(attemptIds: string[]) {
     const firstByAttempt = new Map<string, typeof rows[number]>()
     for (const r of rows) if (!firstByAttempt.has(r.attempt_id)) firstByAttempt.set(r.attempt_id, r)
 
-    const jobIds = Array.from(firstByAttempt.values()).map(r => r.id)
+    const jobIds = Array.from(firstByAttempt.values()).filter(r => r.status === 'done').map(r => r.id)
     const counts = new Map<string, number>()
     if (jobIds.length > 0) {
       const { data: f } = await supabase
@@ -104,8 +106,10 @@ export function useQueueAiJobs(attemptIds: string[]) {
   useEffect(() => {
     const ids = idsKey ? idsKey.split(',') : []
     let cancelled = false
-    void load(ids).catch(() => { /* список важнее статуса ИИ */ })
-    return () => { cancelled = true; void cancelled }
+    void Promise.resolve().then(() => {
+      if (!cancelled) return load(ids)
+    }).catch(error => console.error('Не удалось загрузить очередь ИИ-проверки', error))
+    return () => { cancelled = true }
   }, [idsKey, load])
 
   // Пока хоть одна задача в работе — переспрашиваем. Опрос, а не подписка:
@@ -135,39 +139,33 @@ export function useQueueAiJobs(attemptIds: string[]) {
   }, [jobs, idsKey, load])
 
   /**
-   * Запуск проверки. Сначала создаём задачи (строка появляется сразу и статус
-   * виден), потом гоним их через модель по три штуки: параллельный залп на
-   * десятке работ упирается в лимиты провайдера и начинает отдавать 429.
+   * Строка в базе создаётся при фактическом запуске. Работы, до которых
+   * браузер не дошёл, не оставляют зависшие задачи в pending.
    */
   const runChecks = useCallback(async (ids: string[]) => {
-    if (ids.length === 0) return
-    setRunning(new Set(ids))
-
-    await Promise.all(ids.map(id =>
-      supabase.rpc('topic_homework_ai_request_check', { p_attempt_id: id }).then(() => undefined, () => undefined),
-    ))
-    await load(ids)
-
-    const queue = [...ids]
+    const queue = [...new Set(ids)].filter(id => !activeRuns.current.has(id) && jobs[id]?.status !== 'done')
+    if (!queue.length) return
+    for (const id of queue) activeRuns.current.add(id)
+    setRunning(new Set(activeRuns.current))
     async function worker() {
       for (;;) {
         const id = queue.shift()
         if (!id) return
         try {
-          await supabase.functions.invoke('check-homework-ai', { body: { attempt_id: id } })
-        } catch { /* причина осядет в job.last_error, её покажет строка */ }
-        setRunning(prev => {
-          const next = new Set(prev)
-          next.delete(id)
-          return next
-        })
-        await load(ids)
+          const { data, error } = await supabase.functions.invoke('check-homework-ai', { body: { attempt_id: id } })
+          if (error || data?.error) console.warn('ИИ-проверка не завершилась', error?.message ?? data.error)
+        } catch (error) {
+          console.error('Не удалось запустить ИИ-проверку', error)
+        } finally {
+          // Ошибка чтения одной строки не останавливает оставшуюся очередь.
+          await load([id]).catch(error => console.error('Не удалось обновить статус ИИ-проверки', error))
+          activeRuns.current.delete(id)
+          setRunning(new Set(activeRuns.current))
+        }
       }
     }
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker))
-    await load(ids)
-    setRunning(new Set())
-  }, [load])
+  }, [jobs, load])
 
   return { jobs, running, runChecks, reload: () => load(idsKey ? idsKey.split(',') : []) }
 }

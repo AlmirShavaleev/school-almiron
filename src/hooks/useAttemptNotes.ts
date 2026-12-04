@@ -1,66 +1,58 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '@/lib/supabase'
-import { notesFromAnnotations, type AnnotationPageRow, type ReviewNote } from '@/lib/reviewNotes'
+import { notesFromAnnotations, type AnnotationPageRow } from '@/lib/reviewNotes'
 
-/**
- * §209. Замечания-рамки нескольких попыток — для списков «По заданиям» вне
- * аннотатора.
- *
- * Зачем отдельное чтение. С §209 замечание живёт рамкой в `annotation_sets`,
- * а не полем `note` строки таблицы. Экран проверки берёт рамки у аннотатора —
- * он их и рисует. А ученический разбор и карточка ученика у преподавателя
- * аннотатор не поднимают: там таблица стоит прямо в карточке попытки. Без
- * этого чтения они показывали бы только легаси-`note`, то есть ученик
- * перестал бы видеть всё, что преподаватель написал после §209.
- *
- * `status`: ученику — только опубликованные (правило то же, что у самого
- * аннотатора в режиме чтения); персоналу — все, включая черновик, который он
- * сейчас и рисует. Прав тут не проверяем: RLS `annotation_sets` отдаёт ровно
- * то, что положено, и вторая проверка на клиенте была бы второй правдой.
- *
- * `supabase as any` — тем же приёмом, что в `TopicHomeworkStudent`:
- * сгенерированные типы базы отстают от прода (CLAUDE.md).
- */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+type AttemptAnnotation = AnnotationPageRow & { attempt_id: string }
+const EMPTY_ROWS: AttemptAnnotation[] = []
+
+/** Публикацию и доступ к строкам контролирует RLS. */
+export function useAttemptAnnotations(attemptIds: readonly string[], publishedOnly = true) {
+  const key = [...new Set(attemptIds.filter(id => UUID.test(id)))].sort().join(',')
+  const [result, setResult] = useState<{ key: string; publishedOnly: boolean; rows: AttemptAnnotation[] } | null>(null)
+
+  useEffect(() => {
+    if (!key) return
+    let cancelled = false
+    const query = supabase.from('annotation_sets')
+      .select('attempt_id,file_path,page,data')
+      .in('attempt_id', key.split(','))
+    if (publishedOnly) query.eq('status', 'published')
+    void query.then(({ data, error }) => {
+      if (cancelled) return
+      if (error) {
+        console.error('Не удалось загрузить пометки к ДЗ', error)
+        return
+      }
+      setResult({ key, publishedOnly, rows: (data ?? []) as AttemptAnnotation[] })
+    })
+    return () => { cancelled = true }
+  }, [key, publishedOnly])
+
+  return result?.key === key && result.publishedOnly === publishedOnly ? result.rows : EMPTY_ROWS
+}
+
 export function useAttemptNotes(
   attemptIds: readonly string[],
   filePathsOf: (attemptId: string) => readonly string[],
   options?: { publishedOnly?: boolean },
-): (attemptId: string) => ReviewNote[] {
-  const publishedOnly = options?.publishedOnly !== false
-  const key = [...attemptIds].sort().join(',')
-  const [rows, setRows] = useState<(AnnotationPageRow & { attempt_id: string })[]>([])
-
-  useEffect(() => {
-    const ids = key ? key.split(',') : []
-    if (ids.length === 0) {
-      setRows([])
-      return
+) {
+  const rows = useAttemptAnnotations(attemptIds, options?.publishedOnly !== false)
+  const annotationsByAttempt = useMemo(() => {
+    const byAttempt = new Map<string, AttemptAnnotation[]>()
+    for (const row of rows) {
+      const annotations = byAttempt.get(row.attempt_id) ?? []
+      annotations.push(row)
+      byAttempt.set(row.attempt_id, annotations)
     }
-    let cancelled = false
-    ;(async () => {
-      const query = (supabase as any)
-        .from('annotation_sets')
-        .select('attempt_id,file_path,page,data')
-        .in('attempt_id', ids)
-      if (publishedOnly) query.eq('status', 'published')
-      const { data } = await query
-      if (cancelled) return
-      setRows((data ?? []) as (AnnotationPageRow & { attempt_id: string })[])
-    })()
-    return () => { cancelled = true }
-  }, [key, publishedOnly])
+    return byAttempt
+  }, [rows])
 
-  return useMemo(() => {
-    const byAttempt = new Map<string, ReviewNote[]>()
-    for (const id of key ? key.split(',') : []) {
-      const own = rows.filter(row => row.attempt_id === id)
-      byAttempt.set(id, own.length > 0 ? notesFromAnnotations(own, filePathsOf(id)) : [])
-    }
-    return (attemptId: string) => byAttempt.get(attemptId) ?? []
-    // filePathsOf меняется каждый рендер у вызывающих (это замыкание над
-    // массивом файлов); привязываться к нему значило бы пересчитывать список
-    // на каждый рендер без нужды. Состав файлов попытки не меняется, пока
-    // открыт экран.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, rows])
+  return {
+    annotationsByAttempt,
+    notesOfAttempt(attemptId: string) {
+      const annotations = annotationsByAttempt.get(attemptId)
+      return annotations ? notesFromAnnotations(annotations, filePathsOf(attemptId)) : []
+    },
+  }
 }

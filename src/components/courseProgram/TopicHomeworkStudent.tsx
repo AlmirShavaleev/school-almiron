@@ -6,7 +6,6 @@ import {
 import { useTopicHomework } from '@/hooks/useTopicHomework'
 import { useCoarsePointer } from '@/hooks/useCoarsePointer'
 import { PREVIEW_NOOP_MESSAGE, usePreviewMode } from '@/store/staffModeStore'
-import { supabase } from '@/lib/supabase'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { SignedFileLink } from '@/components/ui/SignedFileLink'
@@ -133,7 +132,6 @@ export function TopicHomeworkStudent({
    */
   const [rejected, setRejected] = useState<RejectedHomeworkFile[]>([])
 
-  const [annotatedAttempts, setAnnotatedAttempts] = useState<Set<string>>(new Set())
   /**
    * Просмотр страницы с пометками. §239: открывается сразу на нужной странице
    * (и рамке) — с вырезки под заданием, миниатюры или «Вся страница →».
@@ -156,7 +154,7 @@ export function TopicHomeworkStudent({
    * экрана. Только опубликованные: черновик проверки ученику не показывают
    * нигде, и здесь то же правило, что в аннотаторе.
    */
-  const notesOfAttempt = useAttemptNotes(
+  const { notesOfAttempt, annotationsByAttempt } = useAttemptNotes(
     reviewTaskIds,
     useCallback(
       (id: string) => attemptFiles
@@ -167,25 +165,6 @@ export function TopicHomeworkStudent({
   )
   /** §206. Своё имя — для шапки скачиваемого PDF и для имени файла. */
   const myName = useAuthStore(s => s.profile?.full_name) || 'Ученик'
-
-  useEffect(() => {
-    const ids = attemptIdsKey ? attemptIdsKey.split(',') : []
-    if (ids.length === 0) {
-      setAnnotatedAttempts(new Set())
-      return
-    }
-    let cancelled = false
-    ;(async () => {
-      const { data } = await (supabase as any)
-        .from('annotation_sets')
-        .select('attempt_id')
-        .in('attempt_id', ids)
-        .eq('status', 'published')
-      if (cancelled) return
-      setAnnotatedAttempts(new Set((data ?? []).map((r: { attempt_id: string }) => r.attempt_id)))
-    })()
-    return () => { cancelled = true }
-  }, [attemptIdsKey])
 
   async function run(fn: () => Promise<unknown>) {
     setBusy(true)
@@ -474,7 +453,7 @@ export function TopicHomeworkStudent({
           hideExpected={a.status !== 'accepted'}
           className="mt-2.5"
         />
-        {annotatedAttempts.has(a.id) && (
+        {annotationsByAttempt.has(a.id) && (
           <button
             type="button"
             data-testid="hw-view-marks-button"
@@ -955,6 +934,7 @@ export function TopicHomeworkStudent({
         <AttemptFeedback
           homework={allowSubmission ? homework : { ...homework, due_at: null }}
           attempt={featured}
+          annotations={annotationsByAttempt.get(featured.id) ?? []}
           review={latestReview(reviews, featured.id)}
           files={attemptFiles.filter(f => f.attempt_id === featured.id)}
           rows={reviewTasks.filter(t => t.attempt_id === featured.id)}

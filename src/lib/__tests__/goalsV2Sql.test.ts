@@ -53,7 +53,7 @@ async function errorOf(sql: string, p: unknown[] = []): Promise<string | null> {
 beforeAll(async () => {
   db = new PGlite()
   await db.exec(STUBS)
-  await db.exec(readFileSync(path.resolve(__dirname, '../../../supabase/migrations/PENDING_goals_v2.sql'), 'utf8'))
+  await db.exec(readFileSync(path.resolve(__dirname, '../../../supabase/migrations/20261203202110_student_goals_v2.sql'), 'utf8'))
   await db.exec(`
     insert into profiles values ('${TEACHER}', 'Учитель', 'teacher'), ('${KID}', 'Аня', 'student'), ('${STRANGER}', 'Чужой', 'teacher'), ('${OTHER_KID}', 'Петя', 'student');
     insert into students values ('${ST}', '${KID}'), ('${ST2}', '${OTHER_KID}');

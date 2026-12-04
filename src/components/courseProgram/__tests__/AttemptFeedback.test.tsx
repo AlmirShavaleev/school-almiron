@@ -38,17 +38,17 @@ vi.mock('@/hooks/useSignedPdf', () => ({
 import { AttemptFeedback, teacherDisplayName, type AttemptFeedbackProps } from '@/components/courseProgram/AttemptFeedback'
 
 const attempt = (status: TopicHomeworkAttemptRow['status']): TopicHomeworkAttemptRow => ({
-  id: 'att-2', homework_id: 'hw1', student_id: 'stu', attempt_number: 2, status,
+  id: 'a0000000-0000-4000-8000-000000000002', homework_id: 'hw1', student_id: 'stu', attempt_number: 2, status,
   submitted_at: '2026-09-11T06:30:00Z', created_at: '2026-09-11T06:00:00Z', updated_at: '2026-09-11T10:00:00Z',
 })
 
 const review = (over: Partial<TopicHomeworkReviewRow> = {}): TopicHomeworkReviewRow => ({
-  id: 'r1', attempt_id: 'att-2', reviewer_id: 'teacher-1', decision: 'returned_for_revision',
+  id: 'r1', attempt_id: 'a0000000-0000-4000-8000-000000000002', reviewer_id: 'teacher-1', decision: 'returned_for_revision',
   comment: 'Задачи 3 и 7 — ошибка в знаке ускорения.', score: null, created_at: '2026-09-11T10:00:00Z', ...over,
 })
 
 const row = (no: string, verdict: ReviewTaskVerdict, student: string, expected: string, note: string | null = null): ReviewTaskRow => ({
-  id: `row-${no}`, attempt_id: 'att-2', no, verdict, student_answer: student, expected_answer: expected,
+  id: `row-${no}`, attempt_id: 'a0000000-0000-4000-8000-000000000002', no, verdict, student_answer: student, expected_answer: expected,
   note, position: Number(no) * 10, updated_by: null, updated_at: '',
 })
 
@@ -60,16 +60,16 @@ const ROWS = [
 ]
 
 const FILES = [1, 2].map(n => ({
-  id: `f${n}`, attempt_id: 'att-2', storage_path: `att-2/photo-${n}.jpg`, file_name: `IMG_${n}.jpg`,
+  id: `f${n}`, attempt_id: 'a0000000-0000-4000-8000-000000000002', storage_path: `a0000000-0000-4000-8000-000000000002/photo-${n}.jpg`, file_name: `IMG_${n}.jpg`,
   mime_type: 'image/jpeg', size_bytes: 1, position: n, created_at: '',
 })) as unknown as AttemptFeedbackProps['files']
 
 const PAGES = [
-  { file_path: 'att-2/photo-1.jpg', page: 1, data: { objects: [
+  { file_path: 'a0000000-0000-4000-8000-000000000002/photo-1.jpg', page: 1, data: { objects: [
     { id: 'm1', type: 'region', category: 'error', task: '3', text: 'Задача 3: пересчитай проекцию', rect: { x: 0.1, y: 0.3, w: 0.6, h: 0.08 } },
     { id: 'm2', type: 'region', category: 'praise', text: 'Аккуратное «Дано»', rect: { x: 0.1, y: 0.05, w: 0.4, h: 0.06 } },
   ] } },
-  { file_path: 'att-2/photo-2.jpg', page: 1, data: { objects: [
+  { file_path: 'a0000000-0000-4000-8000-000000000002/photo-2.jpg', page: 1, data: { objects: [
     { id: 'm3', type: 'region', category: 'inaccuracy', text: 'Задача 7: нет графика v(t)', rect: { x: 0.1, y: 0.4, w: 0.6, h: 0.06 } },
   ] } },
 ]

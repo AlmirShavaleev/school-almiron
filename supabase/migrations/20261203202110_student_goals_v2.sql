@@ -70,15 +70,11 @@ as $$
   st as (select s.id from public.students s where s.profile_id = p_profile_id),
   passed as (
     -- Засчитанная попытка по каждому ДЗ (принятая, иначе последняя) — как в student_home_courses.
-    select h.topic_id,
-           (select a.status::text from public.topic_homework_attempts a
-             where a.homework_id = h.id and a.student_id in (select id from st)
-             order by (a.status = 'accepted') desc, a.attempt_number desc limit 1) as status,
-           (select a.submitted_at from public.topic_homework_attempts a
-             where a.homework_id = h.id and a.student_id in (select id from st)
-             order by (a.status = 'accepted') desc, a.attempt_number desc limit 1) as at
-      from public.topic_homework h
-     where exists (select 1 from public.topic_homework_attempts a where a.homework_id = h.id and a.student_id in (select id from st))
+    select distinct on (a.homework_id) h.topic_id, a.status::text as status, a.submitted_at as at
+      from st
+      join public.topic_homework_attempts a on a.student_id = st.id
+      join public.topic_homework h on h.id = a.homework_id
+     order by a.homework_id, (a.status = 'accepted') desc, a.attempt_number desc
   )
   select
     (select count(distinct v.visited_on)::int from public.app_visits v
@@ -205,7 +201,7 @@ begin
       join public.students s on s.id = gs.student_id
      where g.course_id = p_course_id
   ),
-  gj as (select cs.student_id, public._weekly_goals_json(cs.profile_id, v_week) as j from cs)
+  gj as materialized (select cs.student_id, public._weekly_goals_json(cs.profile_id, v_week) as j from cs)
   select gj.student_id,
          jsonb_array_length(gj.j)::int,
          (select count(*)::int from jsonb_array_elements(gj.j) e where (e->>'done')::boolean),
