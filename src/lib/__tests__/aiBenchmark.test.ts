@@ -32,10 +32,9 @@ const ATTEMPT = '6f1c2b0e-8a44-4c1e-9d7a-2b9d4f0a1c33'
 const MESSAGES = [{ role: 'user', content: [{ type: 'text', text: 'промпт' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AA==' } }] }]
 
 describe('§247 тело запроса к модели', () => {
-  it('боевое тело Qwen — побайтно то, что index.ts отправлял до §247', () => {
-    // Литерал — дословно JSON.stringify({ model, messages, response_format, max_tokens: 6000 })
-    // из index.ts на 38eb8aa. Порядок ключей тоже часть «побайтно».
-    const expected = '{"model":"qwen/qwen3-vl-235b-a22b-instruct","messages":[{"role":"user","content":[{"type":"text","text":"промпт"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,AA=="}}]}],"response_format":{"type":"json_object"},"max_tokens":6000}'
+  it('боевое тело Qwen использует увеличенный бюджет для reasoning', () => {
+    // Порядок ключей тела запроса остаётся стабильным; Qwen получает 16000 токенов.
+    const expected = '{"model":"qwen/qwen3-vl-235b-a22b-instruct","messages":[{"role":"user","content":[{"type":"text","text":"промпт"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,AA=="}}]}],"response_format":{"type":"json_object"},"max_tokens":16000}'
     expect(JSON.stringify(chatRequestBody(QWEN_MODEL, MESSAGES))).toBe(expected)
     expect(QWEN_MODEL).toBe('qwen/qwen3-vl-235b-a22b-instruct')
     expect(COMBAT_MAX_TOKENS).toBe(6000)
@@ -51,6 +50,7 @@ describe('§247 тело запроса к модели', () => {
     expect(body).toEqual({ model: 'google/gemini-3.8-flash', messages: MESSAGES, response_format: { type: 'json_object' }, max_tokens: THINKING_MAX_TOKENS })
     expect(Object.keys(body)).toEqual(['model', 'messages', 'response_format', 'max_tokens'])
     expect(body).not.toHaveProperty('usage')
+    expect(modelMaxTokens('qwen/qwen3.8-flash')).toBe(THINKING_MAX_TOKENS)
     expect(modelMaxTokens('anthropic/claude-sonnet-5.5')).toBe(6000)
     expect(modelMaxTokens('some/other-model')).toBe(6000)
   })
@@ -59,7 +59,7 @@ describe('§247 тело запроса к модели', () => {
     const body = benchmarkRequestBody(QWEN_MODEL, MESSAGES)
     expect(body.messages).toBe(MESSAGES)
     expect(body.response_format).toEqual({ type: 'json_object' })
-    expect(body.max_tokens).toBe(6000)
+    expect(body.max_tokens).toBe(THINKING_MAX_TOKENS)
     expect(body.usage).toEqual({ include: true })
     expect(body).not.toHaveProperty('reasoning')
   })
@@ -76,7 +76,7 @@ describe('§247 тело запроса к модели', () => {
 
   it('ручной max_tokens из тела запроса побеждает профиль', () => {
     expect(benchmarkRequestBody('google/gemini-3.8-flash', MESSAGES, { maxTokens: 24000 }).max_tokens).toBe(24000)
-    expect(benchmarkRequestBody(QWEN_MODEL, MESSAGES, { maxTokens: null }).max_tokens).toBe(6000)
+    expect(benchmarkRequestBody(QWEN_MODEL, MESSAGES, { maxTokens: null }).max_tokens).toBe(THINKING_MAX_TOKENS)
   })
 })
 
