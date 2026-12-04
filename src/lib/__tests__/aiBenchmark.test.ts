@@ -202,6 +202,12 @@ describe('§247 ответ поставщика', () => {
     expect(text).toMatch(/^Ответ обрезан по max_tokens \(выход 16000, из них рассуждение 12500\)\. Не удалось разобрать ответ модели/)
   })
 
+  it('не дублирует обрезку, уже описанную runCheck', () => {
+    const message = 'Проверка не завершена: ответ модели обрезан по лимиту токенов (выход 16000 из 16000 токенов, из них рассуждение 15000). Результат не сохранён.'
+    const payload = { choices: [{ finish_reason: 'length' }], usage: { completion_tokens: 16000, completion_tokens_details: { reasoning_tokens: 15000 } } }
+    expect(describeBenchmarkError(new Error(message), payload)).toBe(message)
+  })
+
   it('причина провала: поставщик ответил 200 с полем error; таймаут; длина ограничена', () => {
     const text = describeBenchmarkError(new Error('Модель вернула пустой ответ'), { error: { message: 'Provider returned error' } })
     expect(text).toBe('Поставщик: Provider returned error. Модель вернула пустой ответ')
