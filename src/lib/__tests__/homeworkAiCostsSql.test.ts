@@ -5,7 +5,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 const db = new PGlite()
-const sql = readFileSync(resolve(__dirname, '../../../supabase/migrations/20261204152502_homework_ai_costs.sql'), 'utf8')
+const sql = readFileSync(resolve(__dirname, '../../../supabase/migrations/20261204160812_homework_ai_costs.sql'), 'utf8')
 const attempt = randomUUID()
 const job = randomUUID()
 

@@ -31,7 +31,7 @@ it('commits AI findings once, rolls back a failed write and rejects an expired c
       insert into public.topic_homework_ai_jobs(id, attempt_id, status, started_at)
         values ('${job}', '${job}', 'processing', '${started}');
     `)
-    await db.exec(migration('20261203202114_homework_ai_recovery.sql'))
+    await db.exec(migration('20261204160723_homework_ai_recovery.sql'))
 
     const finding = { file_id: file, page: 1, position: 0, rect_x: 0, rect_y: 0, rect_w: 0.1, rect_h: 0.1, category: 'calc', text: 'Check' }
     const finish = (claim: string, page: number) => db.query<{ saved: boolean }>(
