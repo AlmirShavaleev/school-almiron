@@ -116,7 +116,7 @@ describe('боевой путь (без benchmark)', () => {
     expect(jobs.map(c => (c.ops[0][1] as Record<string, unknown>).status)).toEqual(['processing'])
     const done = completed().p_result
     expect(done).toMatchObject({
-      provider: 'openrouter.ai', model: 'google/gemini-3.8-flash',
+      provider: 'openrouter.ai', model: 'qwen/qwen3.8-flash',
       readable: true, suggested_score: 3, dropped_findings: 2, input_tokens: 1200, output_tokens: 340,
       reference_state: 'missing', worksheet_state: 'missing',
     })
@@ -134,7 +134,7 @@ describe('боевой путь (без benchmark)', () => {
     expect(call.hasSignal).toBe(true)
     expect(call.headers.Authorization).toBe(`Bearer ${ENV.AI_API_KEY}`)
     expect(Object.keys(call.body as object)).toEqual(['model', 'messages', 'response_format', 'max_tokens', 'usage'])
-    expect(call.body).toMatchObject({ model: 'google/gemini-3.8-flash', response_format: { type: 'json_object' }, max_tokens: 16000 })
+    expect(call.body).toMatchObject({ model: 'qwen/qwen3.8-flash', response_format: { type: 'json_object' }, max_tokens: 6000 })
     expect(usageStarts()).toEqual([expect.objectContaining({ p_request: expect.objectContaining({
       operation: 'check', operation_id: 'job-1', job_id: 'job-1', purpose: 'grade', call_number: 1,
     }) })])
@@ -370,7 +370,7 @@ describe('замер §247: прогон', () => {
     await handler(post({ attempt_id: ATTEMPT_ID }))
     const combat = state.fetches[0].body as Record<string, unknown>
     resetHarness({ env: { ...ENV }, rpc: { data: 'job-1', error: null }, tables: workTables(), model: { status: 200, body: modelAnswer() } })
-    await handler(post(BENCH, SECRET))
+    await handler(post({ ...BENCH, model: String(combat.model) }, SECRET))
     const bench = state.fetches[0].body as Record<string, unknown>
     expect(bench.model).toBe(combat.model)
     expect(bench.messages).toEqual(combat.messages)
@@ -494,7 +494,7 @@ describe('01.10: перепроверка очереди сервером (queue
   it('без модели в теле — боевая; модель не из списка — 400 без записей', async () => {
     state.tables['topic_homework_ai_jobs#inserted'] = { id: 'job-q' }
     await handler(post(QUEUE, SECRET))
-    expect(state.fetches[0].body).toMatchObject({ model: 'google/gemini-3.8-flash' })
+    expect(state.fetches[0].body).toMatchObject({ model: 'qwen/qwen3.8-flash' })
     resetHarness({ env: { ...ENV }, rpc: { data: 'job-1', error: null }, tables: workTables(), model: { status: 200, body: modelAnswer() } })
     const res = await handler(post({ ...QUEUE, model: 'openai/gpt-9' }, SECRET))
     expect(res.status).toBe(400)
