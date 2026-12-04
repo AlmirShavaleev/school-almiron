@@ -73,6 +73,8 @@ function post(body: unknown, headers: Record<string, string> = {}): Request {
 }
 
 const touched = (target: string) => state.db.filter(c => c.target === target)
+const usageStarts = () => touched('homework_ai_request_start').map(c => c.ops[0][1])
+const usageEnds = () => touched('homework_ai_request_finish').map(c => c.ops[0][1])
 const completed = () => (touched('topic_homework_ai_finish')[0]?.ops[0][1] ?? {}) as { p_result: Record<string, unknown>; p_findings: unknown[] }
 const firstOp = (c: DbCall) => c.ops[0]?.[0]
 const writes = () => state.db.filter(c => ['insert', 'update', 'upsert', 'delete'].includes(String(firstOp(c))))
@@ -82,6 +84,7 @@ const SECRET = { 'X-Cron-Secret': ENV.CRON_SECRET }
 
 describe('боевой путь (без benchmark)', () => {
   it('заявка от имени пользователя, processing → done, находки; тело модели — боевое', async () => {
+    state.model = { status: 200, body: modelAnswer({ id: 'gen-check', provider: 'Upstream', usage: { prompt_tokens: 1200, completion_tokens: 340, cost: 0.00521 } }) }
     const res = await handler(post({ attempt_id: ATTEMPT_ID }))
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ job_id: 'job-1', findings: 1 })
@@ -110,8 +113,15 @@ describe('боевой путь (без benchmark)', () => {
     expect(call.url).toBe('https://openrouter.ai/api/v1/chat/completions')
     expect(call.hasSignal).toBe(true)
     expect(call.headers.Authorization).toBe(`Bearer ${ENV.AI_API_KEY}`)
-    expect(Object.keys(call.body as object)).toEqual(['model', 'messages', 'response_format', 'max_tokens'])
+    expect(Object.keys(call.body as object)).toEqual(['model', 'messages', 'response_format', 'max_tokens', 'usage'])
     expect(call.body).toMatchObject({ model: 'google/gemini-3.8-flash', response_format: { type: 'json_object' }, max_tokens: 16000 })
+    expect(usageStarts()).toEqual([expect.objectContaining({ p_request: expect.objectContaining({
+      operation: 'check', operation_id: 'job-1', job_id: 'job-1', purpose: 'grade', call_number: 1,
+    }) })])
+    expect(usageEnds()).toEqual([expect.objectContaining({ p_response: expect.objectContaining({
+      model: 'served-model', upstream_provider: 'upstream', provider_request_id: 'gen-check',
+      status: 'success', input_tokens: 1200, output_tokens: 340, cost_usd: 0.00521,
+    }) })])
   })
 
   it('привязывает фото к номеру и показывает пропущенное решение при неполной сдаче', async () => {
@@ -171,11 +181,12 @@ describe('боевой путь (без benchmark)', () => {
   })
 
   it('провал модели — задача failed с причиной, ответ 200', async () => {
-    state.model = { status: 502, body: { error: { message: 'upstream down' } } }
+    state.model = { status: 502, body: { error: { message: 'upstream down' }, usage: { cost: 0.014 } } }
     const res = await handler(post({ attempt_id: ATTEMPT_ID }))
     expect(await res.json()).toEqual({ error: 'Модель отказала: 502 upstream down', job_id: 'job-1' })
     const last = touched('topic_homework_ai_jobs').at(-1)!.ops[0][1]
     expect(last).toMatchObject({ status: 'failed', last_error: 'Модель отказала: 502 upstream down' })
+    expect(usageEnds()[0]).toMatchObject({ p_response: { status: 'http_error', http_status: 502, cost_usd: 0.014, input_tokens: null, output_tokens: null } })
   })
 
   it('402 закрывает задачу без повторного обращения к OpenRouter', async () => {
@@ -185,6 +196,7 @@ describe('боевой путь (без benchmark)', () => {
     expect(state.fetches).toHaveLength(1)
     expect(touched('topic_homework_ai_jobs').at(-1)?.ops[0][1]).toMatchObject({ status: 'failed' })
     expect(touched('topic_homework_ai_finish')).toHaveLength(0)
+    expect(usageEnds()[0]).toMatchObject({ p_response: { status: 'http_error', http_status: 402, cost_usd: null } })
   })
 
   it('429 повторяется один раз в рамках той же заявки и сохраняет результат один раз', async () => {
@@ -195,6 +207,22 @@ describe('боевой путь (без benchmark)', () => {
     expect(state.fetches).toHaveLength(2)
     expect(touched('topic_homework_ai_request_check')).toHaveLength(1)
     expect(touched('topic_homework_ai_finish')).toHaveLength(1)
+    expect(usageStarts()).toEqual([1,2].map(call_number => expect.objectContaining({ p_request: expect.objectContaining({ call_number, operation_id: 'job-1' }) })))
+    expect(usageEnds().map(row => (row as { p_response: { status: string } }).p_response.status)).toEqual(['http_error', 'success'])
+  })
+
+  it('учитывает три разбора PDF и оценивание в рамках одной проверки', async () => {
+    state.tables.topic_material_items = [{ id: 'material-1', kind: 'pdf', storage_path: 'material.pdf', size_bytes: 256 }]
+    const ai = modelAnswer({ usage: { prompt_tokens: 200, completion_tokens: 50, cost: 0.003 } }) as {
+      choices: { message: { annotations?: unknown } }[]
+    }
+    ai.choices[0].message.annotations = [{ file: { content: [{ type: 'text', text: 'Физическая формула и подробное условие задачи. '.repeat(35) }] } }]
+    state.model = { status: 200, body: ai }
+    await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(state.fetches).toHaveLength(4)
+    expect(usageStarts()).toEqual(['solution_pdf','worksheet_pdf','criteria_pdf','grade'].map(purpose =>
+      expect.objectContaining({ p_request: expect.objectContaining({ purpose, operation_id: 'job-1', attempt_id: ATTEMPT_ID }) })))
+    expect(usageEnds()).toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ p_response: expect.objectContaining({ cost_usd: 0.003 }) })))
   })
 
   it('длинный Retry-After освобождает задачу и сообщает время повторной попытки', async () => {
@@ -262,7 +290,8 @@ describe('замер §247: прогон', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ status: 'ok', model: 'google/gemini-3.8-flash', tasks: 3, suggested_score: 3, error: null })
 
-    expect(state.db.filter(c => c.kind === 'rpc')).toHaveLength(0)
+    expect(state.db.filter(c => c.kind === 'rpc' && !c.target.startsWith('homework_ai_request_'))).toHaveLength(0)
+    expect(usageStarts()[0]).toMatchObject({ p_request: { operation: 'benchmark', benchmark_run_id: 'run-1', attempt_id: ATTEMPT_ID } })
     expect(touched('topic_homework_ai_jobs')).toHaveLength(0)
     expect(touched('topic_homework_ai_findings')).toHaveLength(0)
     expect(touched('topic_homework_review_tasks')).toHaveLength(0)
@@ -321,6 +350,7 @@ describe('замер §247: прогон', () => {
     expect(row.status).toBe('error')
     expect(row.error).toMatch(/^Ответ обрезан по max_tokens \(выход 16000, из них рассуждение 15000\)\. Не удалось разобрать ответ модели/)
     expect(row).toMatchObject({ input_tokens: 50000, output_tokens: 16000, cost_usd: 0.03 })
+    expect(usageEnds()[0]).toMatchObject({ p_response: { input_tokens: 50000, output_tokens: 16000, cost_usd: 0.03 } })
   })
 
   it('в работе нет файлов — строка error, модель не зовётся', async () => {

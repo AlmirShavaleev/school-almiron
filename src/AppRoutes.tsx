@@ -20,6 +20,7 @@ const TeacherDashboard = lazyPage('TeacherDashboard', () => import('@/pages/teac
 const MyWorkPlansPage = lazyPage('MyWorkPlansPage', () => import('@/components/workPlans/StudentWorkPlan').then(m => ({ default: m.MyWorkPlansPage })))
 const StaffWorkPlansPage = lazyPage('StaffWorkPlansPage', () => import('@/components/workPlans/StaffWorkPlans').then(m => ({ default: m.StaffWorkPlansPage })))
 const DiagnosticsPage = lazyPage('DiagnosticsPage', () => import('@/pages/admin/DiagnosticsPage').then(m => ({ default: m.DiagnosticsPage })))
+const HomeworkAiCostsPage = lazyPage('HomeworkAiCostsPage', () => import('@/pages/admin/HomeworkAiCostsPage').then(m => ({ default: m.HomeworkAiCostsPage })))
 const AdminDashboard = lazyPage('AdminDashboard', () => import('@/pages/admin/AdminDashboard').then(m => ({ default: m.AdminDashboard })))
 const TelegramJournalPage = lazyPage('TelegramJournalPage', () => import('@/pages/admin/TelegramJournalPage').then(m => ({ default: m.TelegramJournalPage })))
 const BillingPage = lazyPage('BillingPage', () => import('@/pages/admin/BillingPage').then(m => ({ default: m.BillingPage })))
@@ -173,6 +174,7 @@ export default function AppRoutes() {
             ДЗ, программы и учеников. Страница CuratorDashboard.tsx лежала на
             диске без роута и удалена в §185 вместе со старым контуром ДЗ. */}
         <Route path="/admin/diagnostics" element={<RoleGuard allow={['admin','owner']}><DiagnosticsPage /></RoleGuard>} />
+        <Route path="/admin/ai-costs" element={<RoleGuard allow={['admin','owner']}><HomeworkAiCostsPage /></RoleGuard>} />
         <Route path="/admin" element={<RoleGuard allow={['admin','owner']}><AdminDashboard /></RoleGuard>} />
         {/* Журнал отправок Telegram. Страница существовала с 08.07, но не была
             подключена ни маршрутом, ни импортом — быстрая ссылка на неё в

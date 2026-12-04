@@ -35,6 +35,7 @@
 // печатается и не логируется.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2'
+import { createHomeworkAiUsage, homeworkAiUsageOptions, sendHomeworkAi } from '../_shared/homeworkAiUsage.ts'
 import {
   SYSTEM_PROMPT,
   buildModelInput,
@@ -137,7 +138,7 @@ Deno.serve(async (req) => {
     const model = Deno.env.get('REWRITE_COMMENT_MODEL') || DEFAULT_MODEL
     const baseUrl = (Deno.env.get('AI_BASE_URL') || DEFAULT_BASE_URL).replace(/\/+$/, '')
 
-    const response = await fetch(`${baseUrl}/chat/completions`, {
+    const init: RequestInit = {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${apiKey}`,
@@ -147,19 +148,27 @@ Deno.serve(async (req) => {
         model,
         temperature: 0.3,
         max_tokens: MAX_TOKENS,
+        ...homeworkAiUsageOptions(baseUrl),
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },
           { role: 'user', content: userMessage(input) },
         ],
       }),
-    })
+    }
+    const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+    const admin = serviceKey ? createClient(url, serviceKey) : null
+    if (!admin) console.error('rewrite-homework-comment: usage recording is unavailable')
+    const { response, payload: completion, raw } = admin
+      ? await createHomeworkAiUsage((name, args) => admin.rpc(name, args), {
+        operation: 'rewrite', operationId: crypto.randomUUID(), attemptId,
+      })(baseUrl, model, 'comment', 'text', init)
+      : await sendHomeworkAi(baseUrl, init)
 
     if (!response.ok) {
-      const detail = await response.text().catch(() => '')
+      const detail = String(completion ? completion.error?.message ?? '' : raw)
       return fail(502, `Модель ответила ошибкой ${response.status}: ${detail.slice(0, 300)}`)
     }
 
-    const completion = await response.json()
     const text = String(completion?.choices?.[0]?.message?.content ?? '').trim()
     if (!text) return fail(502, 'Модель вернула пустой ответ')
 
@@ -168,7 +177,11 @@ Deno.serve(async (req) => {
     return json(200, {
       text,
       model,
-      usage: completion?.usage ?? null,
+      usage: completion?.usage ? {
+        prompt_tokens: completion.usage.prompt_tokens ?? null,
+        completion_tokens: completion.usage.completion_tokens ?? null,
+        total_tokens: completion.usage.total_tokens ?? null,
+      } : null,
       tasks: input.summary,
     })
   } catch (e) {

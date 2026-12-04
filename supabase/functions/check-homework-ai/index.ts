@@ -83,6 +83,7 @@ import {
 } from './benchmark.ts'
 // Рендер PDF в JPEG, разбор PDF в текст и base64 — общие с проверкой пробника (§222b, check-mock-exam-ai).
 import { base64, parsePdf, renderPdfPages } from './pdf.ts'
+import { createHomeworkAiUsage, homeworkAiUsageOptions, type HomeworkAiPurpose, type HomeworkAiSend } from '../_shared/homeworkAiUsage.ts'
 
 const ATTEMPTS_BUCKET = 'topic-homework-attempts'
 const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1'
@@ -244,6 +245,9 @@ Deno.serve(async (req) => {
     // критерии, страницы, промпт, модель, таблица и фильтр находок.
     const check = await runCheck(admin, attemptId, { apiKey, baseUrl, model }, {
       requestBody: messages => chatRequestBody(model, messages),
+      send: createHomeworkAiUsage((name, args) => admin.rpc(name, args), {
+        operation: 'check', operationId: jobId, attemptId, jobId,
+      }),
       timeoutMs: 90_000,
       recoverProviderErrors: true,
       logTag: { model, jobId },
@@ -406,6 +410,7 @@ async function runCheck(
   ai: { apiKey: string; baseUrl: string; model: string },
   opts: {
     requestBody: (messages: unknown[]) => Record<string, unknown>
+    send: HomeworkAiSend
     logTag: Record<string, unknown>
     probe?: CheckProbe
     timeoutMs?: number
@@ -438,7 +443,7 @@ async function runCheck(
   // не нужна (требование владельца 16.08).
   let reference: ReferenceResult
   try {
-    reference = await loadMaterialText(admin, topicId, { apiKey, baseUrl }, SOLUTION_SPEC)
+    reference = await loadMaterialText(admin, topicId, { apiKey, baseUrl, send: opts.send }, SOLUTION_SPEC)
   } catch (err) {
     reference = {
       text: '', truncated: false, state: 'failed', engine: null, cached: false,
@@ -454,7 +459,7 @@ async function runCheck(
   // кэш по материалу, провал — «проверим без условия», а не падение.
   let worksheet: ReferenceResult
   try {
-    worksheet = await loadMaterialText(admin, topicId, { apiKey, baseUrl }, WORKSHEET_SPEC)
+    worksheet = await loadMaterialText(admin, topicId, { apiKey, baseUrl, send: opts.send }, WORKSHEET_SPEC)
   } catch (err) {
     worksheet = {
       text: '', truncated: false, state: 'failed', engine: null, cached: false,
@@ -468,7 +473,7 @@ async function runCheck(
   // рубрики нет: 'missing', блока в промпте нет.
   let criteria: ReferenceResult
   try {
-    criteria = await loadMaterialText(admin, topicId, { apiKey, baseUrl }, CRITERIA_SPEC)
+    criteria = await loadMaterialText(admin, topicId, { apiKey, baseUrl, send: opts.send }, CRITERIA_SPEC)
   } catch (err) {
     criteria = {
       text: '', truncated: false, state: 'failed', engine: null, cached: false,
@@ -551,7 +556,6 @@ async function runCheck(
 
   // Тело — `chatRequestBody` (бой; max_tokens по модели, у Gemini 16000) или
   // `benchmarkRequestBody` (замер §247); сообщения у обоих одни и те же.
-  const modelStartedAt = Date.now()
   const requestInit: RequestInit = {
     method: 'POST',
     headers: {
@@ -560,25 +564,27 @@ async function runCheck(
       'HTTP-Referer': 'https://alminion.ru',
       'X-Title': 'School Almiron',
     },
-    body: JSON.stringify(opts.requestBody([{ role: 'user', content: [{ type: 'text', text: prompt }, ...content] }])),
+    body: JSON.stringify({
+      ...opts.requestBody([{ role: 'user', content: [{ type: 'text', text: prompt }, ...content] }]),
+      ...homeworkAiUsageOptions(baseUrl),
+    }),
     ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),
   }
-  const send = () => fetch(`${baseUrl}/chat/completions`, requestInit)
-  let response = await send()
+  const send = () => opts.send(baseUrl, model, 'grade', 'vision', requestInit)
+  let result = await send()
   const recover = opts.recoverProviderErrors && providerOf(baseUrl) === 'openrouter.ai'
-  if (recover && response.status === 429) {
-    const delay = retryDelay(response.headers.get('Retry-After'))
+  if (recover && result.response.status === 429) {
+    const delay = retryDelay(result.response.headers.get('Retry-After'))
     if (delay <= 5_000) {
-      await response.body?.cancel()
       await new Promise(resolve => setTimeout(resolve, delay))
-      response = await send()
+      result = await send()
     }
   }
 
-  const payload = await response.json().catch(() => null)
+  const { response, payload } = result
   if (probe) {
     probe.payload = payload
-    probe.modelMs = Date.now() - modelStartedAt
+    probe.modelMs = result.durationMs
   }
   if (recover && response.status === 402) {
     throw new Error('OpenRouter 402: недостаточно средств или превышен бюджет ключа. Проверьте баланс и запустите проверку снова.')
@@ -815,6 +821,9 @@ async function handleBenchmark(
     const baseUrl = (Deno.env.get('AI_BASE_URL') || DEFAULT_BASE_URL).replace(/\/+$/, '')
     const check = await runCheck(admin, bench.attemptId, { apiKey, baseUrl, model: bench.model }, {
       requestBody: messages => benchmarkRequestBody(bench.model, messages, { maxTokens: bench.maxTokens }),
+      send: createHomeworkAiUsage((name, args) => admin.rpc(name, args), {
+        operation: 'benchmark', operationId: crypto.randomUUID(), attemptId: bench.attemptId, benchmarkRunId: bench.runId,
+      }),
       logTag: { model: bench.model, benchmark: bench.runId },
       probe,
       timeoutMs: BENCHMARK_MODEL_TIMEOUT_MS,
@@ -1059,6 +1068,7 @@ const NO_REFERENCE = (state: ReferenceState, error: string | null = null): Refer
  */
 interface MaterialSpec {
   section: string
+  purpose: HomeworkAiPurpose
   limit: number
   /** Как называть материал в причинах отказа и в приписках. */
   label: string
@@ -1066,13 +1076,13 @@ interface MaterialSpec {
 }
 
 const SOLUTION_SPEC: MaterialSpec = {
-  section: 'solution', limit: REFERENCE_CHAR_LIMIT, label: 'авторское решение', fallbackName: 'solution.pdf',
+  section: 'solution', purpose: 'solution_pdf', limit: REFERENCE_CHAR_LIMIT, label: 'авторское решение', fallbackName: 'solution.pdf',
 }
 const WORKSHEET_SPEC: MaterialSpec = {
-  section: WORKSHEET_SECTION, limit: WORKSHEET_CHAR_LIMIT, label: 'рабочий лист ДЗ', fallbackName: 'worksheet.pdf',
+  section: WORKSHEET_SECTION, purpose: 'worksheet_pdf', limit: WORKSHEET_CHAR_LIMIT, label: 'рабочий лист ДЗ', fallbackName: 'worksheet.pdf',
 }
 const CRITERIA_SPEC: MaterialSpec = {
-  section: CRITERIA_SECTION, limit: CRITERIA_CHAR_LIMIT, label: 'критерии оценивания', fallbackName: 'criteria.pdf',
+  section: CRITERIA_SECTION, purpose: 'criteria_pdf', limit: CRITERIA_CHAR_LIMIT, label: 'критерии оценивания', fallbackName: 'criteria.pdf',
 }
 
 /**
@@ -1089,7 +1099,7 @@ const CRITERIA_SPEC: MaterialSpec = {
 async function loadMaterialText(
   admin: ReturnType<typeof createClient>,
   topicId: string | null,
-  ai: { apiKey: string; baseUrl: string },
+  ai: { apiKey: string; baseUrl: string; send: HomeworkAiSend },
   spec: MaterialSpec,
 ): Promise<ReferenceResult> {
   if (!topicId) return NO_REFERENCE('missing')
@@ -1168,7 +1178,7 @@ async function loadMaterialText(
 
   while (engine) {
     try {
-      const parsed = await parsePdf({ ...ai, parseModel: parseModelOf() }, { dataUrl, fileName, engine })
+      const parsed = await parsePdf({ ...ai, parseModel: parseModelOf() }, { dataUrl, fileName, engine }, { send: ai.send, purpose: spec.purpose })
       if (parsed.text && isParseUsable(parsed.text, parsed.pages)) {
         await admin.from('topic_material_text_cache').upsert({
           material_id: pdf.id,
