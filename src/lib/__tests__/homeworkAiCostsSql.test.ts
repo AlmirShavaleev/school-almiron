@@ -26,6 +26,7 @@ beforeAll(async () => {
     set time zone 'America/Los_Angeles';
   `)
   await db.exec(sql)
+  await db.exec(readFileSync(resolve(__dirname, '../../../supabase/migrations/20261204171112_homework_ai_token_diagnostics.sql'), 'utf8'))
 }, 20_000)
 
 afterAll(() => db.close())
@@ -59,10 +60,20 @@ describe('Учёт расходов ИИ в PostgreSQL', () => {
     await start(failed, operation)
     await finish(failed, { status: 'http_error', http_status: 429, input_tokens: 1, output_tokens: 1, cost_usd: 0.02, generation_id: 'gen-fail' })
     await start(ok, operation, 2)
-    await finish(ok, { status: 'success', input_tokens: 20, output_tokens: 5, generation_id: 'gen-ok' })
+    await finish(ok, {
+      status: 'success', input_tokens: 20, output_tokens: 5, generation_id: 'gen-ok',
+      cached_input_tokens: 7, reasoning_tokens: 3, duration_ms: 412, retry_reason: 'rate_limit_429', finish_reason: 'stop',
+    })
     await start(duplicate, operation, 3)
     await finish(duplicate, { status: 'success', input_tokens: 20, output_tokens: 5, cost_usd: 0.018, generation_id: 'gen-ok' })
     await finish(ok, { status: 'success', cost_usd: 10, generation_id: 'gen-ok' })
+    const diagnostics = await db.query(`
+      select cached_input_tokens, reasoning_tokens, duration_ms, retry_reason, finish_reason
+      from public.homework_ai_requests where id = $1
+    `, [ok])
+    expect(diagnostics.rows).toEqual([{
+      cached_input_tokens: 7, reasoning_tokens: 3, duration_ms: 412, retry_reason: 'rate_limit_429', finish_reason: 'stop',
+    }])
 
     await db.exec("set test.school_role = 'admin'; set role authenticated;")
     try {

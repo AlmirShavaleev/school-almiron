@@ -142,6 +142,7 @@ export interface BenchmarkRequest {
   runId: string
   /** Ручной потолок ответа; null — по профилю модели. */
   maxTokens: number | null
+  variant?: 'compact' | 'compact_low'
 }
 
 export type BenchmarkRequestResult =
@@ -189,7 +190,14 @@ export function parseBenchmarkRequest(body: unknown, currentModel?: string | nul
     maxTokens = n
   }
 
-  return { ok: true, value: { attemptId: attemptId.toLowerCase(), model, runId, maxTokens } }
+  const variant = b.prompt_variant
+  if (variant !== undefined && variant !== 'compact' && variant !== 'compact_low') {
+    return { ok: false, error: 'prompt_variant — compact или compact_low' }
+  }
+  if (variant && model !== DEFAULT_AI_MODEL) return { ok: false, error: 'Компактный замер доступен только для Gemini 3.8 Flash' }
+  const isolatedRunId = variant ? `${runId}:${variant}` : runId
+  if (isolatedRunId.length > MAX_RUN_ID_CHARS) return { ok: false, error: 'Слишком длинный run_id с суффиксом варианта' }
+  return { ok: true, value: { attemptId: attemptId.toLowerCase(), model, runId: isolatedRunId, maxTokens, ...(variant ? { variant } : {}) } }
 }
 
 // ---------------------------------------------------------------------------
@@ -234,12 +242,13 @@ export function benchmarkMaxTokens(model: string): number {
 export function benchmarkRequestBody(
   model: string,
   messages: readonly unknown[],
-  opts: { maxTokens?: number | null } = {},
+  opts: { maxTokens?: number | null; variant?: BenchmarkRequest['variant'] } = {},
 ): Record<string, unknown> {
   return {
     ...chatRequestBody(model, messages),
     max_tokens: opts.maxTokens ?? benchmarkMaxTokens(model),
     usage: { include: true },
+    ...(opts.variant === 'compact_low' ? { reasoning: { effort: 'low' } } : {}),
   }
 }
 

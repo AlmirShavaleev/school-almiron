@@ -80,7 +80,8 @@ function resultOf(call: DbCall): Result {
     }
     return { data: returning, error: state.writeErrors[call.target] ?? null }
   }
-  const data = state.tables[call.target]
+  const fixture = state.tables[call.target]
+  const data = typeof fixture === 'function' ? fixture(call) : fixture
   const one = call.ops.some(op => op[0] === 'single' || op[0] === 'maybeSingle')
   if (one) return { data: Array.isArray(data) ? (data[0] ?? null) : (data ?? null), error: null }
   return { data: data ?? [], error: null }
