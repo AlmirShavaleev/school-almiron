@@ -133,8 +133,10 @@ describe('боевой путь (без benchmark)', () => {
     expect(call.url).toBe('https://openrouter.ai/api/v1/chat/completions')
     expect(call.hasSignal).toBe(true)
     expect(call.headers.Authorization).toBe(`Bearer ${ENV.AI_API_KEY}`)
-    expect(Object.keys(call.body as object)).toEqual(['model', 'messages', 'response_format', 'max_tokens', 'usage'])
-    expect(call.body).toMatchObject({ model: 'qwen/qwen3.8-flash', response_format: { type: 'json_object' }, max_tokens: 6000 })
+    expect(Object.keys(call.body as object)).toEqual(['model', 'messages', 'response_format', 'max_tokens', 'reasoning', 'usage'])
+    expect(call.body).toMatchObject({
+      model: 'qwen/qwen3.8-flash', response_format: { type: 'json_object' }, max_tokens: 16000, reasoning: { effort: 'low' },
+    })
     expect(usageStarts()).toEqual([expect.objectContaining({ p_request: expect.objectContaining({
       operation: 'check', operation_id: 'job-1', job_id: 'job-1', purpose: 'grade', call_number: 1,
     }) })])
@@ -188,11 +190,11 @@ describe('боевой путь (без benchmark)', () => {
 
   it('по умолчанию использует Qwen3.8 Flash для проверки ДЗ', async () => {
     await handler(post({ attempt_id: ATTEMPT_ID }))
-    expect(state.fetches[0].body).toMatchObject({ model: 'qwen/qwen3.8-flash', max_tokens: 6000 })
+    expect(state.fetches[0].body).toMatchObject({ model: 'qwen/qwen3.8-flash', max_tokens: 16000 })
   })
 
   it('HOMEWORK_AI_MODEL меняет модель только проверки ДЗ', async () => {
-    state.env.HOMEWORK_AI_MODEL = 'some/other-model'
+    state.env.HOMEWORK_AI_MODEL = ' some/other-model '
     await handler(post({ attempt_id: ATTEMPT_ID }))
     expect(state.fetches[0].body).toMatchObject({ model: 'some/other-model', max_tokens: 6000 })
   })
@@ -200,7 +202,7 @@ describe('боевой путь (без benchmark)', () => {
   it('общий AI_MODEL не переопределяет модель проверки ДЗ', async () => {
     state.env.AI_MODEL = 'google/gemini-3.8-flash'
     await handler(post({ attempt_id: ATTEMPT_ID }))
-    expect(state.fetches[0].body).toMatchObject({ model: 'qwen/qwen3.8-flash', max_tokens: 6000 })
+    expect(state.fetches[0].body).toMatchObject({ model: 'qwen/qwen3.8-flash', max_tokens: 16000 })
   })
 
   it('нет прав — 403 без модели и без записей', async () => {
@@ -219,6 +221,23 @@ describe('боевой путь (без benchmark)', () => {
     const last = touched('topic_homework_ai_jobs').at(-1)!.ops[0][1]
     expect(last).toMatchObject({ status: 'failed', last_error: 'Модель отказала: 502 upstream down' })
     expect(usageEnds()[0]).toMatchObject({ p_response: { status: 'http_error', http_status: 502, cost_usd: 0.014, input_tokens: null, output_tokens: null } })
+    expect(state.fetches).toHaveLength(1)
+    expect(touched('topic_homework_ai_finish')).toHaveLength(0)
+  })
+
+  it('пустой ответ Qwen с исчерпанным лимитом диагностируется и не вызывает платный повтор', async () => {
+    state.model = { status: 200, body: {
+      model: 'qwen/qwen3.8-flash',
+      choices: [{ finish_reason: 'length', message: { content: '' } }],
+      usage: { prompt_tokens: 13467, completion_tokens: 6000, completion_tokens_details: { reasoning_tokens: 6000 }, cost: 0.004 },
+    } }
+    const response = await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('обрезан по лимиту токенов') })
+    expect(state.fetches).toHaveLength(1)
+    expect(touched('topic_homework_ai_finish')).toHaveLength(0)
+    expect(usageEnds()[0]).toMatchObject({ p_response: {
+      status: 'provider_error', finish_reason: 'length', reasoning_tokens: 6000, cost_usd: 0.004,
+    } })
   })
 
   it('402 закрывает задачу без повторного обращения к OpenRouter', async () => {
@@ -375,6 +394,30 @@ describe('замер §247: прогон', () => {
     expect(bench.model).toBe(combat.model)
     expect(bench.messages).toEqual(combat.messages)
     expect(bench.max_tokens).toBe(combat.max_tokens)
+  })
+
+  it.each([
+    ['https://openrouter.ai/api/v1', { effort: 'low' }],
+    ['https://alternative.invalid/v1', undefined],
+  ] as const)('замер Qwen Flash применяет настройки поставщика %s', async (baseUrl, reasoning) => {
+    state.env.AI_BASE_URL = baseUrl
+    const model = 'qwen/qwen3.8-flash'
+    const response = await handler(post({ ...BENCH, model }, SECRET))
+    expect(await response.json()).toMatchObject({ status: 'ok', model, suggested_score: 3 })
+    expect(state.fetches).toHaveLength(1)
+    expect(state.fetches[0]).toMatchObject({
+      url: `${baseUrl}/chat/completions`,
+      body: { model, max_tokens: 16000, response_format: { type: 'json_object' } },
+    })
+    if (reasoning) expect(state.fetches[0].body).toHaveProperty('reasoning', reasoning)
+    else expect(state.fetches[0].body).not.toHaveProperty('reasoning')
+  })
+
+  it('не отправляет compact_low альтернативному поставщику', async () => {
+    state.env.AI_BASE_URL = 'https://alternative.invalid/v1'
+    const response = await handler(post({ ...BENCH, prompt_variant: 'compact_low' }, SECRET))
+    expect(response.status).toBe(400)
+    expect(state.fetches).toHaveLength(0)
   })
 
   it('отказ модели — строка error с причиной, HTTP 200', async () => {

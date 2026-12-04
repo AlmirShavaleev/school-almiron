@@ -28,6 +28,8 @@ function makeChain(result: MockResult) {
 
 let profileRow: Record<string, unknown> = { id: 'u1', email: 'a@a.com', full_name: 'Ann', role: 'teacher' }
 let profileMissing = false
+let readProfile: (() => Promise<MockResult>) | null = null
+const getSessionSpy = vi.fn<() => Promise<{ data: { session: unknown } }>>()
 const insertSpy = vi.fn()
 
 const fromSpy = vi.fn((table: string) => {
@@ -36,7 +38,7 @@ const fromSpy = vi.fn((table: string) => {
       get(_target, prop) {
         if (prop === 'then') {
           const result = profileMissing ? { data: null, error: null } : { data: { ...profileRow }, error: null }
-          const p = Promise.resolve(result)
+          const p = readProfile?.() ?? Promise.resolve(result)
           return p.then.bind(p)
         }
         if (prop === 'insert') return (...args: unknown[]) => { insertSpy(...args); return chain }
@@ -64,7 +66,7 @@ vi.mock('@/lib/supabase', () => ({
     from: (table: string) => fromSpy(table),
     rpc: (fn: string) => rpcSpy(fn),
     auth: {
-      getSession: vi.fn().mockResolvedValue({ data: { session: null } }),
+      getSession: () => getSessionSpy(),
       onAuthStateChange: (cb: (event: string, session: unknown) => void | Promise<void>) => {
         authCallback = cb
         return { data: { subscription: { unsubscribe: vi.fn() } } }
@@ -103,12 +105,52 @@ describe('AppAuth — skips setProfile on a content-identical profile row', () =
     rpcSpy.mockClear()
     profileRow = { id: 'u1', email: 'a@a.com', full_name: 'Ann', role: 'teacher' }
     profileMissing = false
+    readProfile = null
+    getSessionSpy.mockReset().mockResolvedValue({ data: { session: null } })
     useAuthStore.setState({ user: null, session: null, profile: null, loading: true })
     authCallback = null
     localStorage.clear()
     sessionStorage.clear()
     clock = Date.parse('2026-11-15T09:00:00Z')
     vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  })
+
+  it('ignores a boot session for A if an auth event already opened B', async () => {
+    let finishBoot!: (value: { data: { session: unknown } }) => void
+    getSessionSpy.mockReturnValueOnce(new Promise(resolve => { finishBoot = resolve }))
+    render(<AppAuth />)
+    profileRow = { id: 'u2', email: 'b@a.com', full_name: 'Ben', role: 'student' }
+    await act(async () => {
+      authCallback!('SIGNED_IN', { user: { id: 'u2', email: 'b@a.com' } })
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    await act(async () => finishBoot({ data: { session: sessionUser } }))
+    expect(useAuthStore.getState()).toMatchObject({ user: { id: 'u2' }, profile: { id: 'u2' }, loading: false })
+  })
+
+  it('discards the in-flight profile for A as soon as B signs in', async () => {
+    let finishA!: (value: MockResult) => void
+    let readingA = new Promise<MockResult>(resolve => { finishA = resolve })
+    readProfile = () => readingA
+    render(<AppAuth />)
+    await fireAuthEvent('SIGNED_IN')
+    const profileB = { id: 'u2', email: 'b@a.com', full_name: 'Ben', role: 'student' }
+    readingA = Promise.resolve({ data: profileB, error: null })
+    await act(async () => {
+      authCallback!('SIGNED_IN', { user: { id: 'u2', email: 'b@a.com' } })
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    await act(async () => finishA({ data: profileRow, error: null }))
+    expect(useAuthStore.getState()).toMatchObject({ user: { id: 'u2' }, profile: profileB })
+  })
+
+  it('does not insert a student profile when the read returns a 401', async () => {
+    readProfile = async () => ({ data: null, error: { message: 'JWT expired' } })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    render(<AppAuth />)
+    await fireAuthEvent('SIGNED_IN')
+    expect(insertSpy).not.toHaveBeenCalled()
+    expect(useAuthStore.getState().loading).toBe(false)
   })
 
   it('sets the profile once on the first event, then ignores N same-data TOKEN_REFRESHED events', async () => {

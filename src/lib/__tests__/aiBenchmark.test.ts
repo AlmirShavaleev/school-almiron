@@ -78,6 +78,14 @@ describe('§247 тело запроса к модели', () => {
     expect(benchmarkRequestBody('google/gemini-3.8-flash', MESSAGES, { maxTokens: 24000 }).max_tokens).toBe(24000)
     expect(benchmarkRequestBody(QWEN_MODEL, MESSAGES, { maxTokens: null }).max_tokens).toBe(6000)
   })
+
+  it('compact_low включает reasoning только для OpenRouter', () => {
+    const opts = { variant: 'compact_low' as const }
+    expect(benchmarkRequestBody(DEFAULT_AI_MODEL, MESSAGES, { ...opts, openRouter: true }))
+      .toHaveProperty('reasoning', { effort: 'low' })
+    expect(benchmarkRequestBody(DEFAULT_AI_MODEL, MESSAGES, { ...opts, openRouter: false }))
+      .not.toHaveProperty('reasoning')
+  })
 })
 
 describe('§247 доступ к замеру', () => {
@@ -122,12 +130,13 @@ describe('§247 разбор тела замера', () => {
     })
   })
 
-  it('все четыре модели списка проходят, остальные — отказ с перечнем допустимых', () => {
+  it('все модели списка проходят, остальные — отказ с перечнем допустимых', () => {
     for (const model of BENCHMARK_MODELS) {
       expect(parseBenchmarkRequest({ ...good, model }).ok).toBe(true)
     }
     expect(BENCHMARK_MODELS).toEqual([
       'qwen/qwen3-vl-235b-a22b-instruct',
+      'qwen/qwen3.8-flash',
       'google/gemini-3.8-flash',
       'google/gemini-3.1-pro-preview',
       'anthropic/claude-sonnet-5.5',

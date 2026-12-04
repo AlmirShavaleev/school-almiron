@@ -33,6 +33,7 @@ export const QWEN_MODEL = 'qwen/qwen3-vl-235b-a22b-instruct'
  * учителем по заданиям 85 % против 79 % у Qwen, «опасных» 40 против 50.
  */
 export const DEFAULT_AI_MODEL = 'google/gemini-3.8-flash'
+export const QWEN_FLASH_MODEL = 'qwen/qwen3.8-flash'
 
 /**
  * Модель РАЗБОРА PDF (эталон, условие, критерии) — если `AI_PARSE_MODEL` не
@@ -60,6 +61,7 @@ export const COMBAT_MAX_TOKENS = 6000
  */
 export const BENCHMARK_MODELS = [
   QWEN_MODEL,
+  QWEN_FLASH_MODEL,
   'google/gemini-3.8-flash',
   'google/gemini-3.1-pro-preview',
   'anthropic/claude-sonnet-5.5',
@@ -208,12 +210,15 @@ export function parseBenchmarkRequest(body: unknown, currentModel?: string | nul
  * Тело запроса БОЕВОГО пути. Порядок ключей важен: `JSON.stringify` отдаёт
  * их в порядке вставки, и тест держит байты такими же, как до §247.
  */
-export function chatRequestBody(model: string, messages: readonly unknown[]): Record<string, unknown> {
+export function chatRequestBody(model: string, messages: readonly unknown[], openRouter = true): Record<string, unknown> {
   return {
     model,
     messages,
     response_format: { type: 'json_object' },
     max_tokens: modelMaxTokens(model),
+    // Qwen defaults to extended thinking. Give it a smaller reasoning budget
+    // so the model has tokens left to emit task scores and comments.
+    ...(openRouter && model === QWEN_FLASH_MODEL ? { reasoning: { effort: 'low' } } : {}),
   }
 }
 
@@ -223,7 +228,7 @@ export function chatRequestBody(model: string, messages: readonly unknown[]): Re
  * работу), поэтому при боевых 6000 ответ обрывался бы на середине JSON.
  */
 export function modelMaxTokens(model: string): number {
-  return model.startsWith('google/') ? THINKING_MAX_TOKENS : COMBAT_MAX_TOKENS
+  return model.startsWith('google/') || model === QWEN_FLASH_MODEL ? THINKING_MAX_TOKENS : COMBAT_MAX_TOKENS
 }
 
 /** Потолок ответа модели в замере, если его не задали в теле запроса. */
@@ -238,17 +243,19 @@ export function benchmarkMaxTokens(model: string): number {
  *  — `usage: { include: true }` — просьба OpenRouter вернуть `usage.cost`.
  *    На генерацию не влияет, другие поставщики поле игнорируют.
  * Промпт, сообщения и `response_format` — те же, что в бою.
+ * Поле `reasoning` отправляем только при явно выбранном OpenRouter.
  */
 export function benchmarkRequestBody(
   model: string,
   messages: readonly unknown[],
-  opts: { maxTokens?: number | null; variant?: BenchmarkRequest['variant'] } = {},
+  opts: { maxTokens?: number | null; variant?: BenchmarkRequest['variant']; openRouter?: boolean } = {},
 ): Record<string, unknown> {
+  const openRouter = opts.openRouter === true
   return {
-    ...chatRequestBody(model, messages),
+    ...chatRequestBody(model, messages, openRouter),
     max_tokens: opts.maxTokens ?? benchmarkMaxTokens(model),
     usage: { include: true },
-    ...(opts.variant === 'compact_low' ? { reasoning: { effort: 'low' } } : {}),
+    ...(openRouter && opts.variant === 'compact_low' ? { reasoning: { effort: 'low' } } : {}),
   }
 }
 

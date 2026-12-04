@@ -109,12 +109,21 @@ describe('хранимый прогноз (PENDING_score_forecast)', () => {
   })
 
   it('ученик: только свои строки; простой select', async () => {
-    await as(KID)
-    const mine = await val<Array<{ subject: string; score: number; details: { ready: boolean } }>>(`select public.my_score_forecast()`)
-    expect(mine).toHaveLength(1)
-    expect(mine[0].details.ready).toBe(true)
-    await as(STRANGER)
-    expect(await val(`select public.my_score_forecast()`)).toEqual([])
+    await db.exec('set role authenticated')
+    try {
+      await as(KID)
+      expect(await val(`select public.my_score_forecast()`)).toEqual([
+        expect.objectContaining({ subject: 'physics', details: expect.objectContaining({ ready: true }) }),
+      ])
+      await expect(db.query(`select public.student_score_forecast($1)`, [ST2])).rejects.toMatchObject({ code: '42501' })
+      await as(OTHER_KID)
+      expect(await val(`select public.my_score_forecast()`)).toEqual([
+        expect.objectContaining({ subject: 'physics', details: expect.objectContaining({ ready: false, covered: 3 }) }),
+      ])
+      await expect(db.query(`select public.student_score_forecast($1)`, [ST])).rejects.toMatchObject({ code: '42501' })
+      await as(STRANGER)
+      expect(await val(`select public.my_score_forecast()`)).toEqual([])
+    } finally { await db.exec('reset role') }
   })
 
   it('персонал курса — все ученики курса; посторонний — отказ', async () => {
