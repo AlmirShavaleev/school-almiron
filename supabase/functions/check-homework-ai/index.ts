@@ -6,8 +6,8 @@
 // job.last_error, потому что только оттуда преподаватель узнает причину.
 //
 // ПРОВАЙДЕР. Запрос идёт в OpenAI-совместимый /chat/completions. Модель здесь
-// расходник: сменить её — AI_MODEL, сменить поставщика — AI_BASE_URL, ни то
-// ни другое не требует передеплоя. По умолчанию Qwen3-VL через OpenRouter.
+// расходник: сменить её только для ДЗ — HOMEWORK_AI_MODEL; общий AI_MODEL
+// остаётся без изменений. По умолчанию Qwen3.8 Flash через OpenRouter.
 //
 // Координаты рамок — доли страницы (0..1), начало отсчёта в левом верхнем
 // углу. Так их ждёт и аннотатор (MIN_REGION_SIZE = 0.015), и CHECK-ограничения
@@ -68,7 +68,6 @@ import {
 } from './points.ts'
 import {
   BENCHMARK_MODEL_TIMEOUT_MS,
-  DEFAULT_AI_MODEL,
   PARSE_DEFAULT_MODEL,
   benchmarkMaxTokens,
   benchmarkRequestBody,
@@ -88,7 +87,12 @@ import { createHomeworkAiUsage, homeworkAiUsageOptions, type HomeworkAiPurpose, 
 
 const ATTEMPTS_BUCKET = 'topic-homework-attempts'
 const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1'
-const DEFAULT_MODEL = DEFAULT_AI_MODEL
+const DEFAULT_MODEL = 'qwen/qwen3.8-flash'
+
+/** Отдельная модель для ДЗ: общий AI_MODEL других сценариев не затрагиваем. */
+function homeworkModel(): string {
+  return Deno.env.get('HOMEWORK_AI_MODEL') || DEFAULT_MODEL
+}
 const MAX_INLINE_BYTES = 15 * 1024 * 1024
 const IMAGE_MIME = /^image\/(png|jpe?g|webp|heic|heif)$/i
 const PDF_MIME = /^application\/pdf$/i
@@ -239,7 +243,7 @@ Deno.serve(async (req) => {
     // панели, а не молчаливый отказ на кнопке.
     const apiKey = Deno.env.get('AI_API_KEY') ?? Deno.env.get('OPENROUTER_API_KEY')
     if (!apiKey) throw new Error('Переменная AI_API_KEY не настроена в проекте')
-    const model = modelOverride ?? (Deno.env.get('AI_MODEL') || DEFAULT_MODEL)
+    const model = modelOverride ?? homeworkModel()
     const baseUrl = (Deno.env.get('AI_BASE_URL') || DEFAULT_BASE_URL).replace(/\/+$/, '')
 
     // Шаги 2–5 — общие с замером §247 (`runCheck`): эталон, условие,
@@ -765,7 +769,7 @@ async function createQueueRecheckJob(
   if (!checkCronSecret(req.headers.get('X-Cron-Secret'), Deno.env.get('CRON_SECRET'))) {
     return json({ error: 'Unauthorized' }, 401)
   }
-  const currentModel = Deno.env.get('AI_MODEL') || DEFAULT_MODEL
+  const currentModel = homeworkModel()
   const rawModel = (body as Record<string, unknown>).model
   const model = typeof rawModel === 'string' && rawModel.trim() ? rawModel.trim() : null
   if (model && !isBenchmarkModel(model, currentModel)) {
@@ -810,7 +814,7 @@ async function handleBenchmark(
     return json({ error: 'Unauthorized' }, 401)
   }
 
-  const currentModel = Deno.env.get('AI_MODEL') || DEFAULT_MODEL
+  const currentModel = homeworkModel()
   const request = parseBenchmarkRequest(body, currentModel)
   if (!request.ok) return json({ error: request.error }, 400)
   const bench = request.value
