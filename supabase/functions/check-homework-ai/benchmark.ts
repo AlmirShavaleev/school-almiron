@@ -317,7 +317,8 @@ export function describeBenchmarkError(err: unknown, payload?: unknown): string 
     ? `Модель не ответила за ${Math.round(BENCHMARK_MODEL_TIMEOUT_MS / 1000)} с`
     : err instanceof Error ? err.message : String(err)
   const parts: string[] = []
-  if (finishReasonOf(payload) === 'length') {
+  if (finishReasonOf(payload) === 'length'
+    && !/ответ модели обрезан по лимиту токенов|ответ обрезан по max_tokens/i.test(base)) {
     const { outputTokens, reasoningTokens } = parseUsage(payload)
     const spent = outputTokens !== null
       ? ` (выход ${outputTokens}${reasoningTokens !== null ? `, из них рассуждение ${reasoningTokens}` : ''})`
