@@ -26,7 +26,7 @@ beforeAll(async () => {
     set time zone 'America/Los_Angeles';
   `)
   await db.exec(sql)
-  await db.exec(readFileSync(resolve(__dirname, '../../../supabase/migrations/20261204171112_homework_ai_token_diagnostics.sql'), 'utf8'))
+  await db.exec(readFileSync(resolve(__dirname, '../../../supabase/migrations/20261204184849_homework_ai_token_diagnostics.sql'), 'utf8'))
 }, 20_000)
 
 afterAll(() => db.close())
