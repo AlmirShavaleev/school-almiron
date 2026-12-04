@@ -66,13 +66,11 @@ export const BENCHMARK_MODELS = [
 ] as const
 
 /**
- * Потолок ответа для «думающих» моделей Google. У Gemini 3 рассуждение
- * включено по умолчанию, и его токены идут в completion_tokens — то есть в
- * тот же `max_tokens`. При боевых 6000 рассуждение на работе из 15–20 страниц
- * способно съесть бюджет, и JSON обрывается на середине (`finish_reason:
- * length`) — это не «модель ошиблась», а «модель не дали дописать». 6000 на
- * сам ответ плюс 10000 на рассуждение. Режим рассуждения НЕ трогаем
- * (`reasoning` не передаём): замеряется модель такой, какой она будет в бою.
+ * Потолок для моделей, у которых reasoning-токены входят в completion_tokens
+ * и расходуют тот же `max_tokens`, что и видимый JSON. По журналам Qwen 3.8
+ * Flash исчерпал все 6000 токенов рассуждением, не вернув message.content;
+ * Gemini 3 использует такой же общий бюджет. 16000 — стартовый лимит на
+ * рассуждение и итоговый JSON вместе. Штатный режим reasoning не меняем.
  */
 export const THINKING_MAX_TOKENS = 16000
 
@@ -218,12 +216,14 @@ export function chatRequestBody(model: string, messages: readonly unknown[]): Re
 }
 
 /**
- * Потолок ответа по модели — и в бою, и в замере. У Gemini рассуждение идёт
- * в тот же `max_tokens` (в замере 30.09 — 5,5–6 тыс. токенов рассуждения на
- * работу), поэтому при боевых 6000 ответ обрывался бы на середине JSON.
+ * Потолок ответа по модели — и в бою, и в замере. У Gemini 3 и Qwen reasoning
+ * расходует тот же `max_tokens`, что и видимый JSON. Остальным моделям
+ * оставляем прежний лимит.
  */
 export function modelMaxTokens(model: string): number {
-  return model.startsWith('google/') ? THINKING_MAX_TOKENS : COMBAT_MAX_TOKENS
+  return model.startsWith('google/') || model.startsWith('qwen/')
+    ? THINKING_MAX_TOKENS
+    : COMBAT_MAX_TOKENS
 }
 
 /** Потолок ответа модели в замере, если его не задали в теле запроса. */
