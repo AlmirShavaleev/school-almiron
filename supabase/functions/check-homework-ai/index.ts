@@ -77,7 +77,9 @@ import {
   describeBenchmarkError,
   isBenchmarkModel,
   isBenchmarkRequest,
+  modelMaxTokens,
   parseBenchmarkRequest,
+  parseUsage,
   type BenchmarkOutcome,
 } from './benchmark.ts'
 // Рендер PDF в JPEG, разбор PDF в текст и base64 — общие с проверкой пробника (§222b, check-mock-exam-ai).
@@ -608,14 +610,28 @@ async function runCheck(
     throw new Error(`Модель отказала: ${response.status} ${detail}`)
   }
 
-  const text = extractText(payload)
-  if (!text) throw new Error('Модель вернула пустой ответ')
-
+  // Сначала проверяем причину завершения: Qwen/OpenRouter может вернуть
+  // HTTP 200 + finish_reason=length и пустой message.content, если весь
+  // completion_tokens-бюджет ушёл на reasoning. Иначе преподаватель увидит
+  // ложную ошибку «Модель вернула пустой ответ».
   const finishReason = payload?.choices?.[0]?.finish_reason
   const nativeFinishReason = payload?.choices?.[0]?.native_finish_reason
-  if (finishReason === 'length' || /^(?:max_tokens|length)$/i.test(String(nativeFinishReason ?? ''))) {
-    throw new Error('Не удалось разобрать ответ модели: ответ обрезан по лимиту токенов')
+  const truncated = /^(?:max_tokens|length)$/i.test(String(finishReason ?? ''))
+    || /^(?:max_tokens|length)$/i.test(String(nativeFinishReason ?? ''))
+  if (truncated) {
+    const usage = parseUsage(payload)
+    const limit = modelMaxTokens(model)
+    const spent = usage.outputTokens === null
+      ? `лимит запроса ${limit} токенов`
+      : `выход ${usage.outputTokens} из ${limit} токенов`
+    const reasoning = usage.reasoningTokens === null ? '' : `, из них рассуждение ${usage.reasoningTokens}`
+    throw new Error(
+      `Проверка не завершена: ответ модели обрезан по лимиту токенов (${spent}${reasoning}). Результат не сохранён; сократите объём работы или повторите проверку позже.`,
+    )
   }
+
+  const text = extractText(payload)
+  if (!text) throw new Error('Модель вернула пустой ответ')
   const raw = parseJson(text)
   const parsed: typeof raw = opts.compact && raw ? decodeCompactGrade(raw, withPoints) : raw
   if (!parsed) throw new Error('Не удалось разобрать ответ модели: неверный JSON или неполная структура')
