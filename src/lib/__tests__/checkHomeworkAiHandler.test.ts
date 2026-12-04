@@ -134,7 +134,7 @@ describe('боевой путь (без benchmark)', () => {
     expect(call.hasSignal).toBe(true)
     expect(call.headers.Authorization).toBe(`Bearer ${ENV.AI_API_KEY}`)
     expect(Object.keys(call.body as object)).toEqual(['model', 'messages', 'response_format', 'max_tokens', 'usage'])
-    expect(call.body).toMatchObject({ model: 'qwen/qwen3.8-flash', response_format: { type: 'json_object' }, max_tokens: 6000 })
+    expect(call.body).toMatchObject({ model: 'qwen/qwen3.8-flash', response_format: { type: 'json_object' }, max_tokens: 16000 })
     expect(usageStarts()).toEqual([expect.objectContaining({ p_request: expect.objectContaining({
       operation: 'check', operation_id: 'job-1', job_id: 'job-1', purpose: 'grade', call_number: 1,
     }) })])
@@ -188,7 +188,7 @@ describe('боевой путь (без benchmark)', () => {
 
   it('по умолчанию использует Qwen3.8 Flash для проверки ДЗ', async () => {
     await handler(post({ attempt_id: ATTEMPT_ID }))
-    expect(state.fetches[0].body).toMatchObject({ model: 'qwen/qwen3.8-flash', max_tokens: 6000 })
+    expect(state.fetches[0].body).toMatchObject({ model: 'qwen/qwen3.8-flash', max_tokens: 16000 })
   })
 
   it('HOMEWORK_AI_MODEL меняет модель только проверки ДЗ', async () => {
@@ -200,7 +200,7 @@ describe('боевой путь (без benchmark)', () => {
   it('общий AI_MODEL не переопределяет модель проверки ДЗ', async () => {
     state.env.AI_MODEL = 'google/gemini-3.8-flash'
     await handler(post({ attempt_id: ATTEMPT_ID }))
-    expect(state.fetches[0].body).toMatchObject({ model: 'qwen/qwen3.8-flash', max_tokens: 6000 })
+    expect(state.fetches[0].body).toMatchObject({ model: 'qwen/qwen3.8-flash', max_tokens: 16000 })
   })
 
   it('нет прав — 403 без модели и без записей', async () => {
@@ -219,6 +219,41 @@ describe('боевой путь (без benchmark)', () => {
     const last = touched('topic_homework_ai_jobs').at(-1)!.ops[0][1]
     expect(last).toMatchObject({ status: 'failed', last_error: 'Модель отказала: 502 upstream down' })
     expect(usageEnds()[0]).toMatchObject({ p_response: { status: 'http_error', http_status: 502, cost_usd: 0.014, input_tokens: null, output_tokens: null } })
+  })
+
+  it('пустой content при finish_reason=length показывает обрезку и не делает платный повтор', async () => {
+    state.model = {
+      status: 200,
+      body: {
+        choices: [{ finish_reason: 'length', message: { content: '' } }],
+        usage: {
+          prompt_tokens: 13467,
+          completion_tokens: 16000,
+          completion_tokens_details: { reasoning_tokens: 15999 },
+          cost: 0.004,
+        },
+      },
+    }
+
+    const res = await handler(post({ attempt_id: ATTEMPT_ID }))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.error).toContain('ответ модели обрезан по лимиту токенов')
+    expect(body.error).toContain('16000')
+    expect(body.error).toContain('15999')
+    expect(state.fetches).toHaveLength(1)
+    expect(touched('topic_homework_ai_finish')).toHaveLength(0)
+    expect(touched('topic_homework_ai_jobs').at(-1)?.ops[0][1]).toMatchObject({
+      status: 'failed',
+      last_error: expect.stringContaining('ответ модели обрезан по лимиту токенов'),
+    })
+    expect(usageEnds()[0]).toMatchObject({ p_response: {
+      status: 'provider_error',
+      finish_reason: 'length',
+      output_tokens: 16000,
+      reasoning_tokens: 15999,
+      cost_usd: 0.004,
+    } })
   })
 
   it('402 закрывает задачу без повторного обращения к OpenRouter', async () => {
