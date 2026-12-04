@@ -83,7 +83,8 @@ import {
 } from './benchmark.ts'
 // Рендер PDF в JPEG, разбор PDF в текст и base64 — общие с проверкой пробника (§222b, check-mock-exam-ai).
 import { base64, parsePdf, renderPdfPages } from './pdf.ts'
-import { createHomeworkAiUsage, homeworkAiUsageOptions, type HomeworkAiPurpose, type HomeworkAiSend } from '../_shared/homeworkAiUsage.ts'
+import { COMPACT_GRADE_SYSTEM, compactGradeFormat, decodeCompactGrade } from './compactGrade.ts'
+import { createHomeworkAiUsage, homeworkAiUsageOptions, type HomeworkAiPurpose, type HomeworkAiRetryReason, type HomeworkAiSend } from '../_shared/homeworkAiUsage.ts'
 
 const ATTEMPTS_BUCKET = 'topic-homework-attempts'
 const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1'
@@ -415,6 +416,7 @@ async function runCheck(
     probe?: CheckProbe
     timeoutMs?: number
     recoverProviderErrors?: boolean
+    compact?: boolean
   },
 ): Promise<CheckResult> {
   const { apiKey, baseUrl, model } = ai
@@ -434,53 +436,6 @@ async function runCheck(
   if (photoNumbers.length && attempt?.status === 'draft') {
     throw new Error('ИИ-проверка доступна после сдачи работы.')
   }
-
-  // Эталон. До §135 здесь стояло `.eq('kind','text')`, а на проде ВСЕ 844
-  // решения рубрики `solution` — PDF-файлы: эталон не доезжал до модели ни
-  // разу, и она сверяла ученика со своим же решением.
-  // Любой сбой эталона — это «проверим без эталона», а не падение всей
-  // проверки: за всё время было восемь попыток, ещё одна причина падать нам
-  // не нужна (требование владельца 16.08).
-  let reference: ReferenceResult
-  try {
-    reference = await loadMaterialText(admin, topicId, { apiKey, baseUrl, send: opts.send }, SOLUTION_SPEC)
-  } catch (err) {
-    reference = {
-      text: '', truncated: false, state: 'failed', engine: null, cached: false,
-      error: `Эталон не получен: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300),
-    }
-  }
-  const solutionText = reference.text
-  if (probe) probe.referenceState = reference.state
-
-  // §149.1. Условие ДЗ — рабочий лист. Поле `instructions` пустое почти везде,
-  // и до этого модель узнавала состав заданий из решения, с обратной стороны.
-  // Тот же путь и те же правила, что у эталона: разбор бесплатным движком,
-  // кэш по материалу, провал — «проверим без условия», а не падение.
-  let worksheet: ReferenceResult
-  try {
-    worksheet = await loadMaterialText(admin, topicId, { apiKey, baseUrl, send: opts.send }, WORKSHEET_SPEC)
-  } catch (err) {
-    worksheet = {
-      text: '', truncated: false, state: 'failed', engine: null, cached: false,
-      error: `Условие не получено: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300),
-    }
-  }
-  if (probe) probe.worksheetState = worksheet.state
-
-  // §240. Ответы и критерии оценивания (проверочная/контрольная) — тем же
-  // путём и с тем же правилом «провал — проверим без них». У обычного ДЗ
-  // рубрики нет: 'missing', блока в промпте нет.
-  let criteria: ReferenceResult
-  try {
-    criteria = await loadMaterialText(admin, topicId, { apiKey, baseUrl, send: opts.send }, CRITERIA_SPEC)
-  } catch (err) {
-    criteria = {
-      text: '', truncated: false, state: 'failed', engine: null, cached: false,
-      error: `Критерии не получены: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300),
-    }
-  }
-  if (probe) probe.criteriaState = criteria.state
 
   // Шаг 3. Страницы работы.
   const { data: rawFiles } = await admin
@@ -522,6 +477,54 @@ async function runCheck(
     }
   }
 
+  // Эталон. До §135 здесь стояло `.eq('kind','text')`, а на проде ВСЕ 844
+  // решения рубрики `solution` — PDF-файлы: эталон не доезжал до модели ни
+  // разу, и она сверяла ученика со своим же решением.
+  // Любой сбой эталона — это «проверим без эталона», а не падение всей
+  // проверки: за всё время было восемь попыток, ещё одна причина падать нам
+  // не нужна (требование владельца 16.08).
+  const parsedMaterials = new Map<string, { text: string; engine: ParseEngine }>()
+  let reference: ReferenceResult
+  try {
+    reference = await loadMaterialText(admin, topicId, { apiKey, baseUrl, send: opts.send }, SOLUTION_SPEC, parsedMaterials)
+  } catch (err) {
+    reference = {
+      text: '', truncated: false, state: 'failed', engine: null, cached: false,
+      error: `Эталон не получен: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300),
+    }
+  }
+  const solutionText = reference.text
+  if (probe) probe.referenceState = reference.state
+
+  // §149.1. Условие ДЗ — рабочий лист. Поле `instructions` пустое почти везде,
+  // и до этого модель узнавала состав заданий из решения, с обратной стороны.
+  // Тот же путь и те же правила, что у эталона: разбор бесплатным движком,
+  // кэш по материалу, провал — «проверим без условия», а не падение.
+  let worksheet: ReferenceResult
+  try {
+    worksheet = await loadMaterialText(admin, topicId, { apiKey, baseUrl, send: opts.send }, WORKSHEET_SPEC, parsedMaterials)
+  } catch (err) {
+    worksheet = {
+      text: '', truncated: false, state: 'failed', engine: null, cached: false,
+      error: `Условие не получено: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300),
+    }
+  }
+  if (probe) probe.worksheetState = worksheet.state
+
+  // §240. Ответы и критерии оценивания (проверочная/контрольная) — тем же
+  // путём и с тем же правилом «провал — проверим без них». У обычного ДЗ
+  // рубрики нет: 'missing', блока в промпте нет.
+  let criteria: ReferenceResult
+  try {
+    criteria = await loadMaterialText(admin, topicId, { apiKey, baseUrl, send: opts.send }, CRITERIA_SPEC, parsedMaterials)
+  } catch (err) {
+    criteria = {
+      text: '', truncated: false, state: 'failed', engine: null, cached: false,
+      error: `Критерии не получены: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300),
+    }
+  }
+  if (probe) probe.criteriaState = criteria.state
+
   const availablePhotoNumbers = new Set(sent.map(page => page.file.photo_task_number))
   const checkedPhotoNumbers = photoNumbers.filter(number => availablePhotoNumbers.has(number))
   const missingPhotoNumbers = photoNumbers.filter(number => !availablePhotoNumbers.has(number))
@@ -552,7 +555,7 @@ async function runCheck(
     gradeScale,
     pageCount: sent.length,
     photoNumbers: checkedPhotoNumbers,
-  })
+  }, opts.compact)
 
   // Тело — `chatRequestBody` (бой; max_tokens по модели, у Gemini 16000) или
   // `benchmarkRequestBody` (замер §247); сообщения у обоих одни и те же.
@@ -565,19 +568,22 @@ async function runCheck(
       'X-Title': 'School Almiron',
     },
     body: JSON.stringify({
-      ...opts.requestBody([{ role: 'user', content: [{ type: 'text', text: prompt }, ...content] }]),
+      ...opts.requestBody([
+        ...(opts.compact ? [{ role: 'system', content: COMPACT_GRADE_SYSTEM }] : []),
+        { role: 'user', content: [{ type: 'text', text: prompt }, ...content] },
+      ]),
       ...homeworkAiUsageOptions(baseUrl),
     }),
     ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),
   }
-  const send = () => opts.send(baseUrl, model, 'grade', 'vision', requestInit)
+  const send = (retryReason: 'rate_limit_429' | null = null) => opts.send(baseUrl, model, 'grade', 'vision', requestInit, retryReason)
   let result = await send()
   const recover = opts.recoverProviderErrors && providerOf(baseUrl) === 'openrouter.ai'
   if (recover && result.response.status === 429) {
     const delay = retryDelay(result.response.headers.get('Retry-After'))
     if (delay <= 5_000) {
       await new Promise(resolve => setTimeout(resolve, delay))
-      result = await send()
+      result = await send('rate_limit_429')
     }
   }
 
@@ -601,8 +607,14 @@ async function runCheck(
   const text = extractText(payload)
   if (!text) throw new Error('Модель вернула пустой ответ')
 
-  const parsed = parseJson(text)
-  if (!parsed) throw new Error(`Не удалось разобрать ответ модели: ${text.slice(0, 200)}`)
+  const finishReason = payload?.choices?.[0]?.finish_reason
+  const nativeFinishReason = payload?.choices?.[0]?.native_finish_reason
+  if (finishReason === 'length' || /^(?:max_tokens|length)$/i.test(String(nativeFinishReason ?? ''))) {
+    throw new Error('Не удалось разобрать ответ модели: ответ обрезан по лимиту токенов')
+  }
+  const raw = parseJson(text)
+  const parsed: typeof raw = opts.compact && raw ? decodeCompactGrade(raw, withPoints) : raw
+  if (!parsed) throw new Error('Не удалось разобрать ответ модели: неверный JSON или неполная структура')
 
   // Шаг 5. Таблица заданий и находки (§180).
   //
@@ -819,8 +831,12 @@ async function handleBenchmark(
     const apiKey = Deno.env.get('AI_API_KEY') ?? Deno.env.get('OPENROUTER_API_KEY')
     if (!apiKey) throw new Error('Переменная AI_API_KEY не настроена в проекте')
     const baseUrl = (Deno.env.get('AI_BASE_URL') || DEFAULT_BASE_URL).replace(/\/+$/, '')
+    if (bench.variant && providerOf(baseUrl) !== 'openrouter.ai') {
+      return json({ error: 'Компактный замер доступен только через OpenRouter' }, 400)
+    }
     const check = await runCheck(admin, bench.attemptId, { apiKey, baseUrl, model: bench.model }, {
-      requestBody: messages => benchmarkRequestBody(bench.model, messages, { maxTokens: bench.maxTokens }),
+      requestBody: messages => benchmarkRequestBody(bench.model, messages, { maxTokens: bench.maxTokens, variant: bench.variant }),
+      compact: Boolean(bench.variant),
       send: createHomeworkAiUsage((name, args) => admin.rpc(name, args), {
         operation: 'benchmark', operationId: crypto.randomUUID(), attemptId: bench.attemptId, benchmarkRunId: bench.runId,
       }),
@@ -864,6 +880,7 @@ async function handleBenchmark(
     worksheet_state: probe.worksheetState ?? null,
     criteria_state: probe.criteriaState ?? null,
     max_tokens: bench.maxTokens ?? benchmarkMaxTokens(bench.model),
+    ...(bench.variant ? { prompt_variant: bench.variant } : {}),
     total_ms: Date.now() - startedAt,
   }
 
@@ -1101,6 +1118,7 @@ async function loadMaterialText(
   topicId: string | null,
   ai: { apiKey: string; baseUrl: string; send: HomeworkAiSend },
   spec: MaterialSpec,
+  parsedMaterials: Map<string, { text: string; engine: ParseEngine }>,
 ): Promise<ReferenceResult> {
   if (!topicId) return NO_REFERENCE('missing')
 
@@ -1134,6 +1152,13 @@ async function loadMaterialText(
     || String(m.storage_path).toLowerCase().endsWith('.pdf')))
   if (!pdf) return NO_REFERENCE('missing')
 
+  // Reuse the full text of the same Storage file. Each rubric applies its own limit.
+  const key = JSON.stringify([pdf.storage_path, Number(pdf.size_bytes ?? 0)])
+  const alreadyParsed = parsedMaterials.get(key)
+  if (alreadyParsed) {
+    return { ...truncateReference(alreadyParsed.text, spec.limit), state: 'used', error: null, engine: alreadyParsed.engine, cached: true }
+  }
+
   // 1. Кэш. Файл могли заменить, оставив ту же строку материала, — сверяем
   // путь и размер.
   const { data: cached } = await admin
@@ -1147,8 +1172,10 @@ async function loadMaterialText(
     && cached.storage_path === pdf.storage_path
     && Number(cached.size_bytes ?? 0) === Number(pdf.size_bytes ?? 0)
   ) {
-    const block = truncateReference(String(cached.text ?? ''), spec.limit)
-    return { ...block, state: 'used', error: null, engine: cached.engine as ParseEngine, cached: true }
+    const text = String(cached.text ?? '')
+    const engine = cached.engine as ParseEngine
+    if (text.trim() && engine) parsedMaterials.set(key, { text, engine })
+    return { ...truncateReference(text, spec.limit), state: 'used', error: null, engine, cached: true }
   }
 
   if (Number(pdf.size_bytes ?? 0) > MAX_REFERENCE_BYTES) {
@@ -1175,11 +1202,13 @@ async function loadMaterialText(
   // mistral-ocr по балансу, и что случилось с бесплатным cloudflare-ai, который
   // шёл первым, узнать было неоткуда.
   const reasons: string[] = []
+  let retryReason: HomeworkAiRetryReason = null
 
   while (engine) {
     try {
-      const parsed = await parsePdf({ ...ai, parseModel: parseModelOf() }, { dataUrl, fileName, engine }, { send: ai.send, purpose: spec.purpose })
+      const parsed = await parsePdf({ ...ai, parseModel: parseModelOf() }, { dataUrl, fileName, engine }, { send: ai.send, purpose: spec.purpose, retryReason })
       if (parsed.text && isParseUsable(parsed.text, parsed.pages)) {
+        parsedMaterials.set(key, { text: parsed.text, engine })
         await admin.from('topic_material_text_cache').upsert({
           material_id: pdf.id,
           storage_path: pdf.storage_path,
@@ -1197,8 +1226,10 @@ async function loadMaterialText(
       // за расхождение с ней.
       // «Мало» без числа неотличимо от «пусто» — даём символы и страницы.
       reasons.push(tooLittleTextReason(engine, parsed.text, parsed.pages))
+      retryReason = 'pdf_text_unusable'
     } catch (err) {
       reasons.push(`движок ${engine}: ${err instanceof Error ? err.message : String(err)}`)
+      retryReason = 'pdf_parser_error'
     }
     engine = nextEngine(engine)
   }
@@ -1239,7 +1270,7 @@ function buildPrompt(ctx: {
   gradeScale: string | null
   pageCount: number
   photoNumbers: string[]
-}): string {
+}, compact = false): string {
   const scale = ctx.gradeScale === 'five'
     ? 'Оценка по пятибалльной шкале: целое число от 2 до 5.'
     : ctx.gradeScale === 'hundred'
@@ -1247,10 +1278,11 @@ function buildPrompt(ctx: {
       : 'Шкала оценки не задана — предложи балл от 0 до 100.'
 
   return [
-    'Ты опытный учитель физики и математики. Проверяешь рукописную работу ученика по фотографиям и сканам.',
+    compact ? '' : 'Ты опытный учитель физики и математики. Проверяешь рукописную работу ученика по фотографиям и сканам.',
     '',
     `ЗАДАНИЕ: ${ctx.title}`,
-    ctx.instructions ? `УСЛОВИЕ: ${ctx.instructions}` : '',
+    ctx.instructions && (ctx.worksheetTruncated || ctx.instructions.trim() !== ctx.worksheetText.trim())
+      ? `УСЛОВИЕ: ${ctx.instructions}` : '',
     // §149.1. Порядок: условие → решение → работа. Рабочий лист идёт первым,
     // чтобы модель знала состав заданий и что в каждом требуется, ДО того как
     // увидит эталон и работу. Без листа — честно сказать, а не додумывать.
@@ -1284,6 +1316,7 @@ function buildPrompt(ctx: {
     '',
     `Тебе передано страниц: ${ctx.pageCount}. Перед каждой идёт строка «Страница #N: имя». Многостраничный PDF разложен на страницы, у каждой свой номер.`,
     '',
+    ...(compact ? compactGradeFormat(Boolean(ctx.criteriaPoints)) : [
     'ОТВЕТЬ СТРОГО ОДНИМ JSON-объектом, без пояснений и без markdown:',
     '{',
     '  "readable": true,',
@@ -1308,6 +1341,7 @@ function buildPrompt(ctx: {
     '     "category": "calc", "text": "Здесь потерян знак минус при переносе"}',
     '  ]',
     '}',
+    ]),
     '',
     'ПРАВИЛА:',
     `- ${scale}`,
@@ -1391,7 +1425,7 @@ function parseJson(text: string): Record<string, any> | null {
 function tryParse(text: string): Record<string, any> | null {
   try {
     const value = JSON.parse(text)
-    return value && typeof value === 'object' ? value as Record<string, any> : null
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : null
   } catch {
     return null
   }

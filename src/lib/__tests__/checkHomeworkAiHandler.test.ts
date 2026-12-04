@@ -20,6 +20,7 @@ import {
 
 // Строкой, чтобы tsc -b не уходил в Deno-код функции.
 const INDEX_PATH = '../../../supabase/functions/check-homework-ai/index.ts'
+const COMPACT_PATH = '../../../supabase/functions/check-homework-ai/compactGrade.ts'
 
 const ENV = {
   SUPABASE_URL: 'https://harness.invalid',
@@ -82,9 +83,28 @@ const writes = () => state.db.filter(c => ['insert', 'update', 'upsert', 'delete
 const BENCH = { benchmark: true, attempt_id: ATTEMPT_ID, model: 'google/gemini-3.8-flash', run_id: 'run-1' }
 const SECRET = { 'X-Cron-Secret': ENV.CRON_SECRET }
 
+function compactAnswer(model: unknown, withPoints = false) {
+  const response = model as { choices: { message: { content: string } }[] }
+  const message = response.choices[0].message
+  const original = message.content
+  const raw = JSON.parse(original)
+  const tasks = (raw.tasks as Record<string, unknown>[]).map(task => [
+    task.no, task.verdict, task.student_answer, task.expected_answer, task.note,
+    ...(withPoints ? [Number(task.points), Number(task.max_points)] : []),
+  ])
+  const findings = (raw.findings as { task: string; page_index: number; rect: Record<string, number>; category: string; text: string }[]).map(
+    ({ task, page_index, rect: { x, y, w, h }, category, text }) => [task, page_index, [x, y, w, h], category, text],
+  )
+  message.content = JSON.stringify({ ...raw, tasks, findings })
+  return { response, original, compact: message.content }
+}
+
 describe('боевой путь (без benchmark)', () => {
   it('заявка от имени пользователя, processing → done, находки; тело модели — боевое', async () => {
-    state.model = { status: 200, body: modelAnswer({ id: 'gen-check', provider: 'Upstream', usage: { prompt_tokens: 1200, completion_tokens: 340, cost: 0.00521 } }) }
+    state.model = { status: 200, body: modelAnswer({ id: 'gen-check', provider: 'Upstream', usage: {
+      prompt_tokens: 1200, completion_tokens: 340, cost: 0.00521,
+      prompt_tokens_details: { cached_tokens: 100 }, completion_tokens_details: { reasoning_tokens: 200 },
+    } }) }
     const res = await handler(post({ attempt_id: ATTEMPT_ID }))
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ job_id: 'job-1', findings: 1 })
@@ -121,6 +141,7 @@ describe('боевой путь (без benchmark)', () => {
     expect(usageEnds()).toEqual([expect.objectContaining({ p_response: expect.objectContaining({
       model: 'served-model', upstream_provider: 'upstream', provider_request_id: 'gen-check',
       status: 'success', input_tokens: 1200, output_tokens: 340, cost_usd: 0.00521,
+      cached_input_tokens: 100, reasoning_tokens: 200, duration_ms: expect.any(Number), retry_reason: null, finish_reason: 'stop',
     }) })])
   })
 
@@ -208,11 +229,17 @@ describe('боевой путь (без benchmark)', () => {
     expect(touched('topic_homework_ai_request_check')).toHaveLength(1)
     expect(touched('topic_homework_ai_finish')).toHaveLength(1)
     expect(usageStarts()).toEqual([1,2].map(call_number => expect.objectContaining({ p_request: expect.objectContaining({ call_number, operation_id: 'job-1' }) })))
-    expect(usageEnds().map(row => (row as { p_response: { status: string } }).p_response.status)).toEqual(['http_error', 'success'])
+    expect(usageEnds()).toEqual([
+      expect.objectContaining({ p_response: expect.objectContaining({ status: 'http_error', retry_reason: null }) }),
+      expect.objectContaining({ p_response: expect.objectContaining({ status: 'success', retry_reason: 'rate_limit_429' }) }),
+    ])
   })
 
   it('учитывает три разбора PDF и оценивание в рамках одной проверки', async () => {
-    state.tables.topic_material_items = [{ id: 'material-1', kind: 'pdf', storage_path: 'material.pdf', size_bytes: 256 }]
+    state.tables.topic_material_items = (call: DbCall) => {
+      const section = call.ops.find(op => op[0] === 'eq' && op[1] === 'section')?.[2]
+      return [{ id: section, kind: 'pdf', storage_path: `${section}.pdf`, size_bytes: 256 }]
+    }
     const ai = modelAnswer({ usage: { prompt_tokens: 200, completion_tokens: 50, cost: 0.003 } }) as {
       choices: { message: { annotations?: unknown } }[]
     }
@@ -223,6 +250,18 @@ describe('боевой путь (без benchmark)', () => {
     expect(usageStarts()).toEqual(['solution_pdf','worksheet_pdf','criteria_pdf','grade'].map(purpose =>
       expect.objectContaining({ p_request: expect.objectContaining({ purpose, operation_id: 'job-1', attempt_id: ATTEMPT_ID }) })))
     expect(usageEnds()).toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ p_response: expect.objectContaining({ cost_usd: 0.003 }) })))
+  })
+
+  it('один и тот же PDF в нескольких рубриках разбирается один раз', async () => {
+    state.tables.topic_material_items = [{ id: 'material-1', kind: 'pdf', storage_path: 'material.pdf', size_bytes: 256 }]
+    const ai = modelAnswer() as { choices: { message: { annotations?: unknown } }[] }
+    const fullReference = 'Физическая формула и подробное условие задачи. '.repeat(35).trim()
+    ai.choices[0].message.annotations = [{ file: { content: [{ type: 'text', text: fullReference }] } }]
+    state.model = { status: 200, body: ai }
+    await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(state.fetches).toHaveLength(2)
+    expect(touched('topic_material_text_cache').filter(c => firstOp(c) === 'upsert')).toHaveLength(1)
+    expect(completed().p_result).toMatchObject({ reference_state: 'used', worksheet_state: 'used' })
   })
 
   it('длинный Retry-After освобождает задачу и сообщает время повторной попытки', async () => {
@@ -355,10 +394,54 @@ describe('замер §247: прогон', () => {
 
   it('в работе нет файлов — строка error, модель не зовётся', async () => {
     state.tables.topic_homework_attempt_files = []
+    state.tables.topic_material_items = [{ id: 'material-1', kind: 'pdf', storage_path: 'material.pdf', size_bytes: 256 }]
     await handler(post(BENCH, SECRET))
     const row = touched('ai_benchmark_results')[0].ops[0][1] as Record<string, unknown>
     expect(row).toMatchObject({ status: 'error', error: 'В работе нет файлов', latency_ms: null })
     expect(state.fetches).toHaveLength(0)
+  })
+
+  it('даже синтаксически целый JSON с признаком обрезания не переносит оценки', async () => {
+    const answer = modelAnswer({ usage: { cost: 0.012, completion_tokens_details: { reasoning_tokens: 800 } } })
+    const { choices } = answer as { choices: { finish_reason: string }[] }
+    choices[0].finish_reason = 'length'
+    state.model = { status: 200, body: answer }
+    const res = await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(await res.json()).toMatchObject({ error: expect.stringContaining('обрезан по лимиту токенов') })
+    expect(state.fetches).toHaveLength(1)
+    expect(touched('topic_homework_ai_finish')).toHaveLength(0)
+    expect(usageEnds()[0]).toMatchObject({ p_response: {
+      status: 'provider_error', cost_usd: 0.012, finish_reason: 'length', reasoning_tokens: 800, cached_input_tokens: null,
+    } })
+  })
+
+  it.each(['compact', 'compact_low'] as const)('вариант %s передаёт те же фото и сохраняет вердикты, оценку и разбор', async variant => {
+    await handler(post(BENCH, SECRET))
+    const baseline = touched('ai_benchmark_results')[0].ops[0][1] as Record<string, unknown>
+    type ModelRequest = { messages: { role: string; content: { type: string }[] }[]; reasoning?: unknown }
+    const baselineRequest = state.fetches[0].body as ModelRequest
+    const answer = compactAnswer(modelAnswer())
+    state.model = { status: 200, body: answer.response }
+    await handler(post({ ...BENCH, prompt_variant: variant }, SECRET))
+    const candidate = touched('ai_benchmark_results')[1].ops[0][1] as Record<string, unknown>
+    expect(candidate).toMatchObject({
+      run_id: `run-1:${variant}`, status: 'ok', tasks: baseline.tasks,
+      suggested_score: baseline.suggested_score, meta: { prompt_variant: variant, dropped_findings: 2 },
+    })
+    const candidateRequest = state.fetches[1].body as ModelRequest
+    const images = (value: ModelRequest) => value.messages.find(m => m.role === 'user')?.content.filter(p => p.type === 'image_url')
+    expect(images(candidateRequest)).toEqual(images(baselineRequest))
+    expect(candidateRequest.reasoning).toEqual(variant === 'compact_low' ? { effort: 'low' } : undefined)
+    expect(answer.compact.length).toBeLessThan(answer.original.length)
+  })
+
+  it('компактный формат сохраняет текст и координаты и отклоняет неполную строку', async () => {
+    const { decodeCompactGrade } = await import(/* @vite-ignore */ COMPACT_PATH)
+    const answer = compactAnswer(modelAnswer())
+    const raw = JSON.parse(answer.compact)
+    expect(decodeCompactGrade(raw, false)).toEqual(JSON.parse(answer.original))
+    raw.tasks[0].pop()
+    expect(decodeCompactGrade(raw, false)).toBeNull()
   })
 
   it('ручной max_tokens уходит в тело', async () => {
@@ -493,6 +576,19 @@ describe('§260: баллы по критериям учителя', () => {
     const done = doneUpdate()
     expect(done).toMatchObject({ grading: 'criteria_mismatch', points_total: 3, points_max: 5, suggested_score: null, confidence: 'medium' })
     expect(String(done.summary)).toContain('Проверьте баллы: критерии прочитаны не полностью (сумма максимумов по заданиям 5, а в критериях максимум 6)')
+  })
+
+  it('компактный вариант сохраняет баллы по критериям и частично верное решение', async () => {
+    withCriteria()
+    state.model = { status: 200, body: pointsAnswer({ grade_table: TABLE, max_total: 5 }) }
+    await handler(post(BENCH, SECRET))
+    const baseline = touched('ai_benchmark_results')[0].ops[0][1] as Record<string, unknown>
+    state.model = { status: 200, body: compactAnswer(pointsAnswer({ grade_table: TABLE, max_total: 5 }), true).response }
+    const res = await handler(post({ ...BENCH, prompt_variant: 'compact' }, SECRET))
+    expect(await res.json()).toMatchObject({ status: 'ok', suggested_score: 3 })
+    expect(touched('ai_benchmark_results')[1].ops[0][1]).toMatchObject({
+      tasks: baseline.tasks, suggested_score: baseline.suggested_score, meta: { points_total: 3, points_max: 5 },
+    })
   })
 
   it('без критериев баллы модели не читаются, а запись — та же, что до §260 (без новых столбцов)', async () => {

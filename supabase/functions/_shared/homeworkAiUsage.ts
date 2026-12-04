@@ -1,5 +1,6 @@
 type Operation = 'check' | 'benchmark' | 'rewrite'
 export type HomeworkAiPurpose = 'grade' | 'solution_pdf' | 'worksheet_pdf' | 'criteria_pdf' | 'comment'
+export type HomeworkAiRetryReason = 'rate_limit_429' | 'pdf_text_unusable' | 'pdf_parser_error' | null
 type RequestKind = 'text' | 'vision' | 'file_parser'
 
 type UsageWrite = PromiseLike<{ error: { code?: string; message: string } | null }>
@@ -8,7 +9,7 @@ type UsageRpc = (name: string, args: Record<string, unknown>) => UsageWrite & { 
 type CompletionPayload = Record<string, unknown> & {
   usage?: Record<string, unknown>
   error?: { message?: unknown }
-  choices?: { message?: { content?: unknown }; error?: unknown; finish_reason?: string }[]
+  choices?: { message?: { content?: unknown }; error?: unknown; finish_reason?: string; native_finish_reason?: string }[]
 }
 
 export interface HomeworkAiResponse {
@@ -20,6 +21,7 @@ export interface HomeworkAiResponse {
 
 export type HomeworkAiSend = (
   baseUrl: string, model: string, purpose: HomeworkAiPurpose, kind: RequestKind, init: RequestInit,
+  retryReason?: HomeworkAiRetryReason,
 ) => Promise<HomeworkAiResponse>
 
 const object = (value: unknown): Record<string, unknown> | null =>
@@ -76,7 +78,7 @@ export function createHomeworkAiUsage(
     return false
   }
 
-  return async (baseUrl, model, purpose, kind, init) => {
+  return async (baseUrl, model, purpose, kind, init, retryReason = null) => {
     const id = crypto.randomUUID()
     const provider = new URL(baseUrl).hostname
     const callNumber = (calls.get(purpose) ?? 0) + 1
@@ -96,10 +98,11 @@ export function createHomeworkAiUsage(
     }
 
     let result: HomeworkAiResponse
+    const sentAt = Date.now()
     try {
       result = await sendHomeworkAi(baseUrl, init)
     } catch (err) {
-      await finish({ status: 'transport_error' })
+      await finish({ status: 'transport_error', duration_ms: Date.now() - sentAt, retry_reason: retryReason })
       throw err
     }
 
@@ -109,9 +112,13 @@ export function createHomeworkAiUsage(
     const upstream = shortString(payload?.provider)?.toLowerCase() ?? null
     const servedModel = shortString(payload?.model)
     const choice = object(Array.isArray(payload?.choices) ? payload.choices[0] : null)
+    const finishReason = shortString(choice?.finish_reason ?? choice?.native_finish_reason)
+    const truncated = finishReason === 'length' || /^(?:max_tokens|length)$/i.test(String(choice?.native_finish_reason ?? ''))
     const status = !response.ok ? 'http_error'
-      : (!choice || payload?.error || choice.error || choice.finish_reason === 'error') ? 'provider_error' : 'success'
-    const details = [object(usage?.prompt_tokens_details), object(usage?.completion_tokens_details)]
+      : (!choice || payload?.error || choice.error || finishReason === 'error' || (purpose === 'grade' && truncated)) ? 'provider_error' : 'success'
+    const promptDetails = object(usage?.prompt_tokens_details ?? usage?.input_tokens_details)
+    const completionDetails = object(usage?.completion_tokens_details ?? usage?.output_tokens_details)
+    const details = [promptDetails, completionDetails]
     const extraMeter = details.some(detail => Object.values(detail ?? {}).some(value => (nonnegative(value) ?? 0) > 0))
     const estimateKind = kind !== 'file_parser' && servedModel && upstream && usage?.is_byok !== true && !extraMeter ? kind : undefined
 
@@ -119,7 +126,10 @@ export function createHomeworkAiUsage(
       status, http_status: response.status, upstream_provider: upstream, model: servedModel,
       generation_id: generationId,
       provider_request_id: generationId ?? shortString(response.headers.get('x-request-id')),
-      input_tokens: tokenCount(usage?.prompt_tokens), output_tokens: tokenCount(usage?.completion_tokens),
+      input_tokens: tokenCount(usage?.prompt_tokens ?? usage?.input_tokens), output_tokens: tokenCount(usage?.completion_tokens ?? usage?.output_tokens),
+      cached_input_tokens: tokenCount(promptDetails?.cached_tokens),
+      reasoning_tokens: tokenCount(completionDetails?.reasoning_tokens ?? usage?.reasoning_tokens),
+      duration_ms: result.durationMs, retry_reason: retryReason, finish_reason: finishReason,
       cost_usd: provider === 'openrouter.ai' ? nonnegative(usage?.cost) : null,
     }, estimateKind)
     return result

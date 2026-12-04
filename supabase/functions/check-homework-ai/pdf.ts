@@ -10,7 +10,7 @@
 
 import { renderDensityFor } from './findings.ts'
 import { extractAnnotationText, type ParseEngine } from './reference.ts'
-import { homeworkAiUsageOptions, sendHomeworkAi, type HomeworkAiPurpose, type HomeworkAiSend } from '../_shared/homeworkAiUsage.ts'
+import { homeworkAiUsageOptions, sendHomeworkAi, type HomeworkAiPurpose, type HomeworkAiRetryReason, type HomeworkAiSend } from '../_shared/homeworkAiUsage.ts'
 
 /**
  * PDF → JPEG постранично. PDFium отдаёт сырой BGRA, кодировщик ждёт RGBA —
@@ -152,7 +152,7 @@ async function initPdfium(PDFiumLibrary: { init: (o?: Record<string, unknown>) =
 export async function parsePdf(
   ai: { apiKey: string; baseUrl: string; parseModel: string },
   file: { dataUrl: string; fileName: string; engine: ParseEngine },
-  accounting?: { send: HomeworkAiSend; purpose: HomeworkAiPurpose },
+  accounting?: { send: HomeworkAiSend; purpose: HomeworkAiPurpose; retryReason?: HomeworkAiRetryReason },
 ): Promise<{ text: string; pages: number }> {
   const init: RequestInit = {
     method: 'POST',
@@ -181,7 +181,7 @@ export async function parsePdf(
   }
 
   const { response, payload } = accounting
-    ? await accounting.send(ai.baseUrl, ai.parseModel, accounting.purpose, 'file_parser', init)
+    ? await accounting.send(ai.baseUrl, ai.parseModel, accounting.purpose, 'file_parser', init, accounting.retryReason)
     : await sendHomeworkAi(ai.baseUrl, init)
   const parsed = extractAnnotationText(payload)
   if (parsed.text) return parsed
