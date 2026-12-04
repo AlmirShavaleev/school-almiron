@@ -127,8 +127,21 @@ describe('цели недели ученика (PENDING_goals_v2)', () => {
     expect(card.history.map(h => h.total)).toEqual([0, 0, 0, 0, 0, 0, 0, 3])
   })
 
-  it('ученик не читает чужие цели через функции персонала', async () => {
-    await as(KID)
-    expect(await errorOf(`select student_goals_for_staff($1)`, [ST2])).toMatch(/Нет доступа/)
+  it('A и B читают только свой план под authenticated, anon не вызывает RPC', async () => {
+    await db.exec('set role authenticated')
+    try {
+      await as(OTHER_KID)
+      await val(`select set_my_weekly_goals(5, null, null)`)
+      expect(await val(`select my_weekly_goals()`)).toMatchObject({ current: { days: 5 } })
+      await expect(db.query(`select student_goals_for_staff($1)`, [ST])).rejects.toMatchObject({ code: '42501' })
+      await as(KID)
+      expect(await val(`select my_weekly_goals()`)).toMatchObject({ current: { days: 4 } })
+      await expect(db.query(`select student_goals_for_staff($1)`, [ST2])).rejects.toMatchObject({ code: '42501' })
+      await expect(db.query(`select * from course_goals_summary($1)`, [COURSE])).rejects.toMatchObject({ code: '42501' })
+    } finally { await db.exec('reset role') }
+    await db.exec('set role anon')
+    try {
+      await expect(db.query(`select my_weekly_goals()`)).rejects.toMatchObject({ code: '42501' })
+    } finally { await db.exec('reset role') }
   })
 })

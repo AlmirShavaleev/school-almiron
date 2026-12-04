@@ -6,6 +6,7 @@ import { noteError, noteReload } from '@/lib/perf/rum'
 import { claimDailyVisit, shouldReloadProfile, type LoadedProfileMark } from '@/lib/authRefreshPolicy'
 import { clearReadCache } from '@/lib/perf/readCoalesce'
 import { LoadingGate } from '@/components/shared/LoadingGate'
+import type { Session, User } from '@supabase/supabase-js'
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null }
@@ -216,10 +217,13 @@ function profilesEqual(a: Record<string, unknown> | null, b: Record<string, unkn
  * Runs once at app level — no duplicate listeners.
  */
 export function AppAuth() {
-  const { setUser, setSession, setProfile, setLoading, reset } = useAuthStore()
+  const { setProfile, setLoading, reset } = useAuthStore()
 
   useEffect(() => {
     let cancelled = false
+    let receivedAuthEvent = false
+    let accountEpoch = 0
+    const isCurrent = (epoch: number) => !cancelled && epoch === accountEpoch
     /**
      * На старте профиль грузился ДВАЖДЫ: `getSession()` вызывает loadProfile
      * сам, и почти одновременно приходит событие INITIAL_SESSION — с тем же
@@ -229,32 +233,36 @@ export function AppAuth() {
      * убирается по завершении, поэтому обновление токена позже так же
      * перечитает профиль, как и раньше.
      */
-    const inflight = new Map<string, Promise<void>>()
+    const inflight = new Map<number, Promise<void>>()
     // 15.11: чей профиль и когда загружен — чтобы возврат на вкладку не перечитывал его каждый раз.
     const loaded: LoadedProfileMark = { profileId: null, loadedAt: 0 }
 
-    function loadProfileOnce(user: { id: string; email?: string; user_metadata?: any }) {
-      const running = inflight.get(user.id)
+    function loadProfileOnce(user: User, epoch: number) {
+      const running = inflight.get(epoch)
       if (running) return running
-      const promise = loadProfile(user).finally(() => { inflight.delete(user.id) })
-      inflight.set(user.id, promise)
+      const promise = loadProfile(user, epoch).finally(() => { inflight.delete(epoch) })
+      inflight.set(epoch, promise)
       return promise
     }
 
     // §272. Сбой сети при чтении профиля не должен оставлять вечный спиннер: ошибка — в консоль,
     // `loading` снимается всё равно (дальше RoleGuard/DashboardLayout покажут вход или ошибку).
-    async function loadProfile(user: { id: string; email?: string; user_metadata?: any }) {
+    async function loadProfile(user: User, epoch: number) {
       try {
-        await loadProfileInner(user)
+        await loadProfileInner(user, epoch)
       } catch (e) {
-        // eslint-disable-next-line no-console
-        console.error('[вход] профиль не загрузился', e)
-        if (!cancelled) setLoading(false)
+        if (isCurrent(epoch)) {
+          console.error('[вход] профиль не загрузился', e)
+          setLoading(false)
+        }
       }
     }
 
-    async function loadProfileInner(user: { id: string; email?: string; user_metadata?: any }) {
-      let { data } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle()
+    async function loadProfileInner(user: User, epoch: number) {
+      const result = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle()
+      if (!isCurrent(epoch)) return
+      if (result.error) throw result.error
+      let data = result.data
       // Самозарегистрированный пользователь без профиля (email-подтверждение) →
       // создаём профиль роли student. RLS разрешает само-вставку ТОЛЬКО своей
       // строки (id = auth.uid()), поэтому вставлять можно исключительно там, где
@@ -282,44 +290,68 @@ export function AppAuth() {
       if (!data) {
         const metaName = typeof user.user_metadata?.full_name === 'string' ? user.user_metadata.full_name.trim() : ''
         const email = user.email || ''
-        await supabase.from('profiles').insert({
+        const inserted = await supabase.from('profiles').insert({
           id:        user.id,
           email,
           full_name: metaName || email.split('@')[0] || 'Ученик',
           role:      'student',
         } as any)
-        const res = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle()
-        data = res.data
+        if (!isCurrent(epoch)) return
+        // A concurrent tab may already have created the profile.
+        if (inserted.error && inserted.error.code !== '23505') throw inserted.error
+        const profile = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle()
+        if (!isCurrent(epoch)) return
+        if (profile.error) throw profile.error
+        data = profile.data
       }
       // Same auth event fires on every token refresh (periodic, unrelated to
       // profile content). Skip setProfile when the row is byte-for-byte the
       // same as what's already in the store — a fresh object reference here
       // ripples into every `useEffect`/`useMemo` that has `profile` (not
       // `profile?.id`) in its deps array and re-triggers it for nothing.
-      if (!cancelled && data && !profilesEqual(useAuthStore.getState().profile as any, data as any)) {
+      if (data && !profilesEqual(useAuthStore.getState().profile as any, data as any)) {
         setProfile(data as any)
       }
-      if (!cancelled && !data) setProfile(null)
-      if (!cancelled) setLoading(false)
-      if (!cancelled && data) { loaded.profileId = user.id; loaded.loadedAt = Date.now() }
+      if (!data) setProfile(null)
+      setLoading(false)
+      if (data) { loaded.profileId = user.id; loaded.loadedAt = Date.now() }
 
       // Отметка «человек заходил сегодня» для дашборда школы. Одна строка на
       // человека в сутки, повтор гасит первичный ключ на стороне базы. 15.11:
       // раньше уходила на каждое событие авторизации (у телефона — на каждое
       // возвращение во вкладку); теперь раз в сутки по Москве на устройство.
       // Ошибку намеренно проглатываем: счётчик не должен ломать вход.
-      if (!cancelled && data && claimDailyVisit(user.id)) {
+      if (data && claimDailyVisit(user.id)) {
         void (supabase as any).rpc('record_app_visit').then(() => {}, () => {})
       }
     }
 
-    // Initialise from persisted session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (cancelled) return
-      setSession(session)
-      setUser(session?.user ?? null)
-      if (session?.user) void loadProfileOnce(session.user)
-      else setLoading(false)
+    function applySession(session: Session | null, event: string) {
+      const user = session?.user ?? null
+      const previous = useAuthStore.getState().user
+      if (previous?.id !== user?.id || event === 'SIGNED_OUT') {
+        accountEpoch++
+        loaded.profileId = null
+        clearReadCache()
+        if (previous || event === 'SIGNED_OUT') clearStaffModeSession()
+        if (user) useAuthStore.setState({ session, user, profile: null, loading: true })
+        else reset()
+      } else {
+        useAuthStore.setState({ session, user })
+        if (!user) setLoading(false)
+      }
+      if (!user || !shouldReloadProfile(event, user.id, loaded)) return
+      const epoch = accountEpoch
+      setTimeout(() => { if (isCurrent(epoch)) void loadProfileOnce(user, epoch) }, 0)
+    }
+
+    // The auth listener can publish a newer session while startup finishes.
+    void supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!cancelled && !receivedAuthEvent) applySession(session, 'INITIAL_SESSION')
+    }, error => {
+      if (cancelled || receivedAuthEvent) return
+      console.error('[вход] не удалось восстановить сессию', error)
+      setLoading(false)
     })
 
     // Listen for subsequent auth events
@@ -331,22 +363,8 @@ export function AppAuth() {
     // не нужен). Так документация supabase-js и велит: другие вызовы Supabase — после колбэка.
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (cancelled) return
-      setSession(session)
-      setUser(session?.user ?? null)
-      if (session?.user) {
-        const user = session.user
-        // 15.11: тот же человек, профиль свежий — не перечитываем (возврат на вкладку, обновление токена).
-        if (!shouldReloadProfile(event, user.id, loaded)) return
-        setTimeout(() => { if (!cancelled) void loadProfileOnce(user) }, 0)
-      } else if (event === 'SIGNED_OUT') {
-        loaded.profileId = null
-        clearReadCache()
-        reset()
-        clearStaffModeSession()
-        setLoading(false)
-      } else {
-        setLoading(false)
-      }
+      receivedAuthEvent = true
+      applySession(session, event)
     })
 
     return () => {

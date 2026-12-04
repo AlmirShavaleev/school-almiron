@@ -96,7 +96,7 @@ function applySelect(row, select) {
   return out
 }
 
-export function makeHandler({ fixtures, session, log, assetsDir }) {
+export function makeHandler({ fixtures, session, log, assetsDir, backend = SB }) {
   const seen = new Set()
   const note = (line) => { if (!seen.has(line)) { seen.add(line); log(line) } }
   const json = (route, body, status = 200, headers = {}) =>
@@ -105,7 +105,7 @@ export function makeHandler({ fixtures, session, log, assetsDir }) {
   return async (route, request) => {
     const url = new URL(request.url())
     const method = request.method()
-    if (url.origin !== SB) { note(`EXT ${method} ${url.origin}${url.pathname}`); return route.abort() }
+    if (url.origin !== backend) { note(`EXT ${method} ${url.origin}${url.pathname}`); return route.abort() }
     const p = url.pathname
 
     // auth

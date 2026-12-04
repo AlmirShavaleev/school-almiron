@@ -78,6 +78,7 @@ import {
   isBenchmarkModel,
   isBenchmarkRequest,
   parseBenchmarkRequest,
+  QWEN_FLASH_MODEL,
   type BenchmarkOutcome,
 } from './benchmark.ts'
 // Рендер PDF в JPEG, разбор PDF в текст и base64 — общие с проверкой пробника (§222b, check-mock-exam-ai).
@@ -87,11 +88,9 @@ import { createHomeworkAiUsage, homeworkAiUsageOptions, type HomeworkAiPurpose, 
 
 const ATTEMPTS_BUCKET = 'topic-homework-attempts'
 const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1'
-const DEFAULT_MODEL = 'qwen/qwen3.8-flash'
-
 /** Отдельная модель для ДЗ: общий AI_MODEL других сценариев не затрагиваем. */
 function homeworkModel(): string {
-  return Deno.env.get('HOMEWORK_AI_MODEL') || DEFAULT_MODEL
+  return Deno.env.get('HOMEWORK_AI_MODEL')?.trim() || QWEN_FLASH_MODEL
 }
 const MAX_INLINE_BYTES = 15 * 1024 * 1024
 const IMAGE_MIME = /^image\/(png|jpe?g|webp|heic|heif)$/i
@@ -249,7 +248,7 @@ Deno.serve(async (req) => {
     // Шаги 2–5 — общие с замером §247 (`runCheck`): эталон, условие,
     // критерии, страницы, промпт, модель, таблица и фильтр находок.
     const check = await runCheck(admin, attemptId, { apiKey, baseUrl, model }, {
-      requestBody: messages => chatRequestBody(model, messages),
+      requestBody: messages => chatRequestBody(model, messages, providerOf(baseUrl) === 'openrouter.ai'),
       send: createHomeworkAiUsage((name, args) => admin.rpc(name, args), {
         operation: 'check', operationId: jobId, attemptId, jobId,
       }),
@@ -608,14 +607,13 @@ async function runCheck(
     throw new Error(`Модель отказала: ${response.status} ${detail}`)
   }
 
-  const text = extractText(payload)
-  if (!text) throw new Error('Модель вернула пустой ответ')
-
   const finishReason = payload?.choices?.[0]?.finish_reason
   const nativeFinishReason = payload?.choices?.[0]?.native_finish_reason
   if (finishReason === 'length' || /^(?:max_tokens|length)$/i.test(String(nativeFinishReason ?? ''))) {
     throw new Error('Не удалось разобрать ответ модели: ответ обрезан по лимиту токенов')
   }
+  const text = extractText(payload)
+  if (!text) throw new Error('Модель вернула пустой ответ')
   const raw = parseJson(text)
   const parsed: typeof raw = opts.compact && raw ? decodeCompactGrade(raw, withPoints) : raw
   if (!parsed) throw new Error('Не удалось разобрать ответ модели: неверный JSON или неполная структура')

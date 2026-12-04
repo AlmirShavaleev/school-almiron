@@ -122,12 +122,13 @@ describe('§247 разбор тела замера', () => {
     })
   })
 
-  it('все четыре модели списка проходят, остальные — отказ с перечнем допустимых', () => {
+  it('все модели списка проходят, остальные — отказ с перечнем допустимых', () => {
     for (const model of BENCHMARK_MODELS) {
       expect(parseBenchmarkRequest({ ...good, model }).ok).toBe(true)
     }
     expect(BENCHMARK_MODELS).toEqual([
       'qwen/qwen3-vl-235b-a22b-instruct',
+      'qwen/qwen3.8-flash',
       'google/gemini-3.8-flash',
       'google/gemini-3.1-pro-preview',
       'anthropic/claude-sonnet-5.5',

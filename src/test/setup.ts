@@ -1,6 +1,9 @@
 import '@testing-library/jest-dom'
 import { cleanup } from '@testing-library/react'
 import { afterEach, vi } from 'vitest'
+import { offlineFetch } from './offlineFetch'
+
+globalThis.fetch = offlineFetch(globalThis.fetch)
 
 const mockCanvasContext = {
   canvas: undefined as HTMLCanvasElement | undefined,
