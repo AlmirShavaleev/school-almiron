@@ -243,17 +243,19 @@ export function benchmarkMaxTokens(model: string): number {
  *  — `usage: { include: true }` — просьба OpenRouter вернуть `usage.cost`.
  *    На генерацию не влияет, другие поставщики поле игнорируют.
  * Промпт, сообщения и `response_format` — те же, что в бою.
+ * Поле `reasoning` отправляем только при явно выбранном OpenRouter.
  */
 export function benchmarkRequestBody(
   model: string,
   messages: readonly unknown[],
-  opts: { maxTokens?: number | null; variant?: BenchmarkRequest['variant'] } = {},
+  opts: { maxTokens?: number | null; variant?: BenchmarkRequest['variant']; openRouter?: boolean } = {},
 ): Record<string, unknown> {
+  const openRouter = opts.openRouter === true
   return {
-    ...chatRequestBody(model, messages),
+    ...chatRequestBody(model, messages, openRouter),
     max_tokens: opts.maxTokens ?? benchmarkMaxTokens(model),
     usage: { include: true },
-    ...(opts.variant === 'compact_low' ? { reasoning: { effort: 'low' } } : {}),
+    ...(openRouter && opts.variant === 'compact_low' ? { reasoning: { effort: 'low' } } : {}),
   }
 }
 

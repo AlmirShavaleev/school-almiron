@@ -833,11 +833,14 @@ async function handleBenchmark(
     const apiKey = Deno.env.get('AI_API_KEY') ?? Deno.env.get('OPENROUTER_API_KEY')
     if (!apiKey) throw new Error('Переменная AI_API_KEY не настроена в проекте')
     const baseUrl = (Deno.env.get('AI_BASE_URL') || DEFAULT_BASE_URL).replace(/\/+$/, '')
-    if (bench.variant && providerOf(baseUrl) !== 'openrouter.ai') {
+    const openRouter = providerOf(baseUrl) === 'openrouter.ai'
+    if (bench.variant && !openRouter) {
       return json({ error: 'Компактный замер доступен только через OpenRouter' }, 400)
     }
     const check = await runCheck(admin, bench.attemptId, { apiKey, baseUrl, model: bench.model }, {
-      requestBody: messages => benchmarkRequestBody(bench.model, messages, { maxTokens: bench.maxTokens, variant: bench.variant }),
+      requestBody: messages => benchmarkRequestBody(bench.model, messages, {
+        maxTokens: bench.maxTokens, variant: bench.variant, openRouter,
+      }),
       compact: Boolean(bench.variant),
       send: createHomeworkAiUsage((name, args) => admin.rpc(name, args), {
         operation: 'benchmark', operationId: crypto.randomUUID(), attemptId: bench.attemptId, benchmarkRunId: bench.runId,

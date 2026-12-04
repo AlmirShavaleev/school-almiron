@@ -396,6 +396,30 @@ describe('замер §247: прогон', () => {
     expect(bench.max_tokens).toBe(combat.max_tokens)
   })
 
+  it.each([
+    ['https://openrouter.ai/api/v1', { effort: 'low' }],
+    ['https://alternative.invalid/v1', undefined],
+  ] as const)('замер Qwen Flash применяет настройки поставщика %s', async (baseUrl, reasoning) => {
+    state.env.AI_BASE_URL = baseUrl
+    const model = 'qwen/qwen3.8-flash'
+    const response = await handler(post({ ...BENCH, model }, SECRET))
+    expect(await response.json()).toMatchObject({ status: 'ok', model, suggested_score: 3 })
+    expect(state.fetches).toHaveLength(1)
+    expect(state.fetches[0]).toMatchObject({
+      url: `${baseUrl}/chat/completions`,
+      body: { model, max_tokens: 16000, response_format: { type: 'json_object' } },
+    })
+    if (reasoning) expect(state.fetches[0].body).toHaveProperty('reasoning', reasoning)
+    else expect(state.fetches[0].body).not.toHaveProperty('reasoning')
+  })
+
+  it('не отправляет compact_low альтернативному поставщику', async () => {
+    state.env.AI_BASE_URL = 'https://alternative.invalid/v1'
+    const response = await handler(post({ ...BENCH, prompt_variant: 'compact_low' }, SECRET))
+    expect(response.status).toBe(400)
+    expect(state.fetches).toHaveLength(0)
+  })
+
   it('отказ модели — строка error с причиной, HTTP 200', async () => {
     state.model = { status: 429, body: { error: { message: 'Rate limit exceeded' } } }
     const res = await handler(post(BENCH, SECRET))
