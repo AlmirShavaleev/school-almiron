@@ -186,10 +186,21 @@ describe('боевой путь (без benchmark)', () => {
     expect(request).toContain('Страница #2: Задание №2 · solution.pdf, стр. 2')
   })
 
-  it('AI_MODEL проекта идёт в бой как есть', async () => {
-    state.env.AI_MODEL = 'some/other-model'
+  it('по умолчанию использует Qwen3.8 Flash для проверки ДЗ', async () => {
+    await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(state.fetches[0].body).toMatchObject({ model: 'qwen/qwen3.8-flash', max_tokens: 6000 })
+  })
+
+  it('HOMEWORK_AI_MODEL меняет модель только проверки ДЗ', async () => {
+    state.env.HOMEWORK_AI_MODEL = 'some/other-model'
     await handler(post({ attempt_id: ATTEMPT_ID }))
     expect(state.fetches[0].body).toMatchObject({ model: 'some/other-model', max_tokens: 6000 })
+  })
+
+  it('общий AI_MODEL не переопределяет модель проверки ДЗ', async () => {
+    state.env.AI_MODEL = 'google/gemini-3.8-flash'
+    await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(state.fetches[0].body).toMatchObject({ model: 'qwen/qwen3.8-flash', max_tokens: 6000 })
   })
 
   it('нет прав — 403 без модели и без записей', async () => {
