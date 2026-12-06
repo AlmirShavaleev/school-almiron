@@ -4,6 +4,7 @@ export const COMPACT_GRADE_SYSTEM = 'Ты учитель физики и мат�
 export function compactGradeFormat(withPoints: boolean): string[] {
   return [
     'Формат JSON. tasks: строки [no,verdict,student_answer,expected_answer,note' + (withPoints ? ',points,max_points' : '') + '].',
+    'Если у задания есть reasoning_issue, добавь его последним элементом строки tasks.',
     'findings: строки [task,page_index,[x,y,w,h],category,text]. summary — до двух коротких предложений по делу.',
     'Пример: {"readable":true,"summary":"Перепроверь перенос.","confidence":"high",'
       + '"tasks":[["3","wrong","0,82","0,78","Потерян знак"' + (withPoints ? ',0,1' : '') + ']],'
@@ -26,12 +27,17 @@ export function decodeCompactGrade(raw: Record<string, unknown>, withPoints: boo
 
   const tasks: Record<string, unknown>[] = []
   for (const row of raw.tasks) {
-    if (!Array.isArray(row) || row.length !== (withPoints ? 7 : 5)) return null
+    const baseLength = withPoints ? 7 : 5
+    if (!Array.isArray(row) || (row.length !== baseLength && row.length !== baseLength + 1)) return null
     const [no, verdict, student_answer, expected_answer, note, points, max_points] = row
     if (typeof no !== 'string' || !no.trim() || !verdicts.has(verdict)
       || typeof student_answer !== 'string' || typeof expected_answer !== 'string' || typeof note !== 'string') return null
     if (withPoints && ((verdict === 'unchecked' ? points !== null : !finite(points)) || !finite(max_points))) return null
-    tasks.push({ no, verdict, student_answer, expected_answer, note, ...(withPoints ? { points, max_points } : {}) })
+    const issue = row[baseLength]
+    tasks.push({
+      no, verdict, student_answer, expected_answer, note, ...(withPoints ? { points, max_points } : {}),
+      ...(typeof issue === 'string' ? { reasoning_issue: issue } : {}),
+    })
   }
 
   const findings: Record<string, unknown>[] = []

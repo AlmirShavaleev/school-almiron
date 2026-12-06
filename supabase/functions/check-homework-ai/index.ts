@@ -84,6 +84,7 @@ import {
 // Рендер PDF в JPEG, разбор PDF в текст и base64 — общие с проверкой пробника (§222b, check-mock-exam-ai).
 import { base64, parsePdf, renderPdfPages } from './pdf.ts'
 import { COMPACT_GRADE_SYSTEM, compactGradeFormat, decodeCompactGrade } from './compactGrade.ts'
+import { assessIntegrity, INTEGRITY_PROMPT } from './integrity.ts'
 import { createHomeworkAiUsage, homeworkAiUsageOptions, type HomeworkAiPurpose, type HomeworkAiRetryReason, type HomeworkAiSend } from '../_shared/homeworkAiUsage.ts'
 
 const ATTEMPTS_BUCKET = 'topic-homework-attempts'
@@ -265,7 +266,7 @@ Deno.serve(async (req) => {
       retryRateLimit,
       logTag: { model, jobId },
     })
-    const { reference, worksheet, skipped, filtered, tasks, droppedFindings, readable, suggestedScore, confidence, criteriaGrade } = check
+    const { reference, worksheet, sent, skipped, filtered, tasks, droppedFindings, readable, suggestedScore, confidence, criteriaGrade } = check
     const parsed = check.parsed
     const payload = check.payload
 
@@ -312,6 +313,8 @@ Deno.serve(async (req) => {
       // не поняла» от «лист не распознался».
       worksheet_state: worksheet.state,
       worksheet_chars: worksheet.text.length || null,
+      integrity_assessment: assessIntegrity(parsed.integrity_evidence, readable,
+        sent.map(item => ({ page: item.page, fileName: item.file.file_name ?? item.label })), skipped.length > 0),
       // Пропущенные страницы и несверенные задания дописываем в разбор:
       // преподаватель должен видеть, что модель смотрела не всю работу и что
       // не вошло в балл, иначе «замечаний нет» соврёт.
@@ -1381,7 +1384,7 @@ function buildPrompt(ctx: {
     ...(ctx.criteriaPoints
       ? CRITERIA_POINTS_RULES
       : ['- БАЛЛ считает система по таблице: (correct + 0,5·partial) / (все задания, кроме unchecked). По стобалльной — в процентах; по пятибалльной — 5 от 90 %, 4 от 70 %, 3 от 50 %, иначе 2. Своё suggested_score напиши для самопроверки — оно будет пересчитано по таблице.']),
-    '- Если ответ ученика совпадает с ожидаемым, вердикт НЕ может быть wrong, и находки об ошибке быть не должно. Никогда не пиши «должно быть X, а не X» или «X вместо X» с одинаковыми значениями — такая находка отбрасывается.',
+    '- Совпавший ответ исключает замечание о неверном числе. Ошибка в обязательном обосновании или схеме при совпавшем ответе остаётся ошибкой решения. Никогда не пиши «должно быть X, а не X» для одинаковых значений.',
     // §189. Обратное направление того же правила. В живой таблице стояло
     // «student_answer 12, expected_answer 30, note: ответ неверен: должно быть
     // 30» — и вердикт correct. Система теперь такую строку понижает сама, но
@@ -1396,7 +1399,9 @@ function buildPrompt(ctx: {
     // обязателен: полный балл вслепую за верный ответ без выкладок там, где
     // условие требует развёрнутого решения (вторая часть ЕГЭ), — ошибка того
     // же сорта, что и ноль вслепую.
-    '- Отсутствие развёрнутого решения само по себе НЕ ошибка. Смотри на УСЛОВИЕ: если задание требует только ответа (рабочий лист, тест, «запиши ответ»), оценивай по ответам — верный ответ засчитывается "correct". Если условие требует развёрнутого решения, отсутствие хода при верном ответе — "partial" с заметкой, а не "wrong".',
+    '- Смотри на условие и критерии. Если требуется только ответ, верный ответ засчитывается "correct". Если требуется решение или вывод, оцени доказательную связь между исходными законами и результатом. Одна конечная формула или подстановка в неё без требуемого обоснования — missing_derivation. Верного хода может быть достаточно в одной-двух строках.',
+    '- В физике отдельно проверь обязательный рисунок или схему сил. Если ученик использует рисунок в выводе, проверь его как часть вывода. Проверь тело, действующие на него силы, их подписи, направления, оси и связь с уравнениями. Ошибки в направлениях, силы на другом теле и проекции, принятые за отдельные силы, относятся к incorrect_force_diagram. Отсутствие требуемой схемы — missing_force_diagram. Принимай эквивалентные рисунки и обозначения. Нечитаемую стрелку пометь для ручной сверки. За отсутствие необязательной схемы балл не снижай.',
+    '- При missing_derivation, missing_force_diagram или incorrect_force_diagram укажи код в tasks.reasoning_issue (в компактном формате последним элементом строки) и конкретику в note. Для верного результата с таким недочётом без явных критериев ставь "partial". При явных критериях ставь ровно предусмотренные ими баллы, в том числе ноль при требовании вывести формулу. Замечание к рисунку или выводу отмечай как "logic". Для других ошибок поле reasoning_issue не добавляй.',
     '- Если все задания верны — findings пустой, summary: «Все верно» и одна-две фразы по делу. Похвалу отдельными находками не пиши.',
     `- Похвала ("praise") — не больше ${MAX_PRAISE_FINDINGS} на работу и только если есть хотя бы одна ошибка. Замечаний по оформлению ("format") — не больше ${MAX_FORMAT_FINDINGS}.`,
     '- Другой верный способ решения — не ошибка. Пришёл к верному результату верным рассуждением — "correct".',
@@ -1424,6 +1429,7 @@ function buildPrompt(ctx: {
     `- Не больше ${MAX_FINDINGS} находок. Лучше меньше, но по делу.`,
     '- category: "calc" — арифметика и знаки, "logic" — неверный ход решения, "format" — оформление и единицы измерения, "praise" — удачный ход, "comment" — всё остальное (в том числе «не разобрать»).',
     '- text — по-русски, обращение к ученику на «ты», одно-два предложения, без общих слов.',
+    ...INTEGRITY_PROMPT,
   ].filter(Boolean).join('\n')
 }
 

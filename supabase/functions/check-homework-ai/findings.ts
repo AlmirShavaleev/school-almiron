@@ -40,6 +40,8 @@ export type Category = typeof CATEGORIES[number]
 
 export const TASK_VERDICTS = ['correct', 'wrong', 'partial', 'unchecked'] as const
 export type TaskVerdict = typeof TASK_VERDICTS[number]
+const REASONING_ISSUES = ['missing_derivation', 'missing_force_diagram', 'incorrect_force_diagram'] as const
+export type ReasoningIssue = typeof REASONING_ISSUES[number]
 
 /** Строка таблицы заданий — то, что модель отдаёт в `tasks` и что ложится в `topic_homework_ai_jobs.tasks`. */
 export interface TaskRow {
@@ -48,6 +50,7 @@ export interface TaskRow {
   student_answer: string
   expected_answer: string
   note: string
+  reasoning_issue?: ReasoningIssue
   /**
    * §260. Баллы по критериям учителя — только у проверочной/контрольной, где
    * критерии прочитаны (`criteria.state === 'used'`). У обычного ДЗ полей нет
@@ -333,6 +336,10 @@ export function parseTasks(raw: unknown, opts: { points?: boolean } = {}): TaskR
       expected_answer: str(r.expected_answer, MAX_ANSWER_CHARS),
       note: str(r.note, MAX_NOTE_CHARS),
     }
+    if (row.note && typeof r.reasoning_issue === 'string'
+      && (REASONING_ISSUES as readonly string[]).includes(r.reasoning_issue)) {
+      row.reasoning_issue = r.reasoning_issue as ReasoningIssue
+    }
     if (opts.points) {
       const max = parsePoints(r.max_points ?? r.max)
       if (max != null && max > 0) {
@@ -411,6 +418,9 @@ export function reconcileTasksDetailed(tasks: readonly TaskRow[]): ReconcileResu
   const out = tasks.map(t => {
     if (t.max_points != null) return reconcilePointsRow(t, lowered, rounded)
     const match = compareAnswers(t.student_answer, t.expected_answer)
+    if (t.reasoning_issue && ((t.verdict === 'correct' && match !== 'different') || (t.verdict === 'wrong' && match === 'equal'))) {
+      return { ...t, verdict: 'partial' as const }
+    }
     if (t.verdict === 'wrong' && match === 'equal') return { ...t, verdict: 'correct' as const }
     if (t.verdict === 'correct' && match === 'different') {
       lowered.push(t.no)
@@ -426,10 +436,13 @@ export function reconcileTasksDetailed(tasks: readonly TaskRow[]): ReconcileResu
  * за ними (`verdictFromPoints`) — иначе таблица и сумма разойдутся.
  *
  * Решения (и почему):
- *  — ответ совпал, а балл 0: у задания на 1 балл поднимаем до полного — это
+ *  — ответ совпал, а балл 0: у задания на 1 балл поднимаем до полного, если
+ *    не зафиксирована ошибка обязательной схемы или обоснования. Это
  *    та же выдумка «X, а не X», что в §180. У задания на 2+ балла НЕ трогаем:
  *    по критериям «верный ответ без решения — 0 баллов» законен, и решать за
  *    учителя нельзя;
+ *  — модель поставила максимум при отмеченной ошибке в обязательном решении:
+ *    оставляем балл на ручную сверку, поскольку размер снижения задан критерием;
  *  — ответ разошёлся, а балл полный: на 1 балл — ноль (частичного там нет); на
  *    2+ — «не сверено», без балла: сколько снять, знает только критерий, а
  *    угадывать нельзя. Номер уходит в `lowered`, его называет summary;
@@ -440,11 +453,14 @@ export function reconcileTasksDetailed(tasks: readonly TaskRow[]): ReconcileResu
  *    модели.
  */
 function reconcilePointsRow(t: TaskRow, lowered: string[], rounded: string[]): TaskRow {
+  if (t.reasoning_issue && t.verdict === 'correct') {
+    return { ...t, points: null, verdict: 'unchecked' }
+  }
   const max = t.max_points as number
   const unrounded = roundsToExpected(t.student_answer, t.expected_answer)
   const match = unrounded ? 'equal' : compareAnswers(t.student_answer, t.expected_answer)
   if (match === 'equal') {
-    if (t.verdict === 'wrong' && max <= 1) {
+    if (t.verdict === 'wrong' && max <= 1 && !t.reasoning_issue) {
       if (unrounded) rounded.push(t.no)
       return { ...t, points: max, verdict: 'correct' }
     }
@@ -681,10 +697,9 @@ export function filterFindings<T extends FindingDraft>(rawFindings: readonly T[]
     // calc / logic / comment
     if (row) {
       const equal = compareAnswers(row.student_answer, row.expected_answer) === 'equal'
-      // §260. Ноль по критериям при верном ответе на задании в 2+ балла законен
-      // («ответ без решения — 0»): `logic` там объясняет ноль, его оставляем,
-      // как у `partial`.
-      const criteriaZero = row.max_points != null && row.max_points > 1 && row.verdict === 'wrong'
+      // Многобалльный критерий или ошибка в обязательном обосновании могут
+      // дать ноль при верном ответе. В этом случае сохраняем объяснение.
+      const criteriaZero = row.max_points != null && (row.max_points > 1 || row.reasoning_issue != null) && row.verdict === 'wrong'
       if (equal && f.category !== 'comment' && (row.verdict === 'correct' || (row.verdict === 'wrong' && !criteriaZero) || f.category === 'calc')) {
         droppedBy.contradiction += 1
         continue
