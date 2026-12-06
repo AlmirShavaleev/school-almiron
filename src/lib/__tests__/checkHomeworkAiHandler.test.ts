@@ -170,6 +170,42 @@ describe('боевой путь (без benchmark)', () => {
     })
   })
 
+  it('учитывает обязательную схему и вывод при совпавших ответах, сохраняет признаки отдельно', async () => {
+    const response = modelAnswer() as { choices: { message: { content: string } }[] }
+    const message = response.choices[0].message
+    const raw = JSON.parse(message.content)
+    raw.tasks = [
+      { no: '1', verdict: 'wrong', student_answer: '5', expected_answer: '5', reasoning_issue: 'incorrect_force_diagram', note: 'Сила реакции опоры направлена вдоль опоры.' },
+      { no: '2', verdict: 'correct', student_answer: '7', expected_answer: '7', reasoning_issue: 'missing_derivation', note: 'Есть итоговая формула, но нет требуемого вывода.' },
+      { no: '3', verdict: 'wrong', student_answer: '8', expected_answer: '8', note: '' },
+    ]
+    raw.findings = raw.tasks.slice(0, 2).map((task: { no: string; note: string }) => ({
+      ...raw.findings[0], task: task.no, category: 'logic', text: task.note,
+    }))
+    raw.integrity_evidence = [{ kind: 'chat_interface', page: 1, quote: 'ChatGPT' }]
+    message.content = JSON.stringify(raw)
+    state.model = { status: 200, body: response }
+
+    expect((await handler(post({ attempt_id: ATTEMPT_ID }))).status).toBe(200)
+    expect(state.fetches).toHaveLength(1)
+    expect(JSON.stringify(state.fetches[0].body)).toContain('подписи, направления, оси')
+    const { p_result, p_findings } = completed()
+    expect(p_result.tasks).toEqual([
+      expect.objectContaining({ no: '1', verdict: 'partial', reasoning_issue: 'incorrect_force_diagram' }),
+      expect.objectContaining({ no: '2', verdict: 'partial', reasoning_issue: 'missing_derivation' }),
+      expect.objectContaining({ no: '3', verdict: 'correct' }),
+    ])
+    expect(p_result.integrity_assessment).toEqual({
+      level: 'visible_ai_signals',
+      evidence: [{ kind: 'chat_interface', page: 1, fileName: expect.any(String), quote: 'ChatGPT' }],
+    })
+    expect(JSON.stringify([p_result.summary, p_result.tasks, p_findings])).not.toContain('ChatGPT')
+    expect(p_findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ task: '1', category: 'logic' }),
+      expect.objectContaining({ task: '2', category: 'logic' }),
+    ]))
+  })
+
   it('передаёт обе страницы одного PDF под его номером', async () => {
     const attempt = state.tables.topic_homework_attempts as Record<string, unknown>
     Object.assign(attempt, { status: 'submitted', photo_task_numbers: ['2'] })
@@ -240,6 +276,31 @@ describe('боевой путь (без benchmark)', () => {
     } })
   })
 
+  it('таймаут при чтении HTTP 200 закрывает проверку, сохраняя известный статус без расчётной цены', async () => {
+    const timeout = new DOMException('Timed out', 'TimeoutError')
+    const signals = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort(timeout))
+    state.model = { status: 200, body: null, bodyError: timeout, headers: { 'x-request-id': 'or-timeout' } }
+    const response = await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('ответ за 125 с'), job_id: 'job-1' })
+    expect(signals).toHaveBeenCalledWith(125000)
+    expect(state.fetches).toHaveLength(1)
+    expect(touched('topic_homework_ai_jobs').at(-1)?.ops[0][1]).toMatchObject({ status: 'failed' })
+    expect(touched('topic_homework_ai_finish')).toHaveLength(0)
+    expect(usageEnds()[0]).toMatchObject({ p_response: {
+      status: 'transport_error', http_status: 200, provider_request_id: 'or-timeout',
+    } })
+    expect(usageEnds()[0]).not.toHaveProperty('p_response.cost_usd')
+  })
+
+  it('после долгой подготовки оставляет время на завершение заявки', async () => {
+    vi.setSystemTime(100_000)
+    const clock = vi.spyOn(Date, 'now').mockReturnValueOnce(100_000).mockReturnValue(130_000)
+    const signals = vi.spyOn(AbortSignal, 'timeout')
+    await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(signals).toHaveBeenCalledWith(105000)
+    clock.mockRestore()
+  })
+
   it('402 закрывает задачу без повторного обращения к OpenRouter', async () => {
     state.model = { status: 402, body: { error: { message: 'Insufficient credits' } } }
     const response = await handler(post({ attempt_id: ATTEMPT_ID }))
@@ -300,6 +361,14 @@ describe('боевой путь (без benchmark)', () => {
     expect(await response.json()).toMatchObject({ error: expect.stringContaining('через 60 с') })
     expect(state.fetches).toHaveLength(1)
     expect(touched('topic_homework_ai_jobs').at(-1)?.ops[0][1]).toMatchObject({ status: 'failed' })
+  })
+
+  it('разовый запуск из очереди возвращает 429 без второго обращения', async () => {
+    state.tables['topic_homework_ai_jobs#inserted'] = { id: 'job-once' }
+    state.model = { status: 429, headers: { 'Retry-After': '0' }, body: {} }
+    const response = await handler(post({ attempt_id: ATTEMPT_ID, queue_recheck: true, single_grade_request: true }, SECRET))
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('429') })
+    expect(state.fetches).toHaveLength(1)
   })
 
   it('просроченная заявка не выдаётся за завершённую', async () => {
@@ -630,6 +699,23 @@ describe('§260: баллы по критериям учителя', () => {
     const done = doneUpdate()
     expect(done).toMatchObject({ grading: 'criteria_mismatch', points_total: 3, points_max: 5, suggested_score: null, confidence: 'medium' })
     expect(String(done.summary)).toContain('Проверьте баллы: критерии прочитаны не полностью (сумма максимумов по заданиям 5, а в критериях максимум 6)')
+  })
+
+  it('балл за задачу с обязательным выводом не восстанавливается только по совпадению ответа', async () => {
+    withCriteria()
+    const response = pointsAnswer({ grade_table: TABLE, max_total: 5 }) as { choices: { message: { content: string } }[] }
+    const message = response.choices[0].message
+    const raw = JSON.parse(message.content)
+    const note = 'Записана только итоговая формула без требуемого вывода.'
+    Object.assign(raw.tasks[1], { note, reasoning_issue: 'missing_derivation' })
+    raw.findings = [{ task: '2', page_index: 1, rect: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 }, category: 'logic', text: note }]
+    message.content = JSON.stringify(raw)
+    state.model = { status: 200, body: response }
+
+    await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(doneUpdate()).toMatchObject({ grading: 'criteria', points_total: 2, suggested_score: 2 })
+    expect(doneUpdate().tasks).toContainEqual(expect.objectContaining({ no: '2', points: 0, verdict: 'wrong' }))
+    expect(completed().p_findings).toContainEqual(expect.objectContaining({ task: '2', category: 'logic', text: note }))
   })
 
   it('компактный вариант сохраняет баллы по критериям и частично верное решение', async () => {

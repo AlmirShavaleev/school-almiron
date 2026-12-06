@@ -91,6 +91,17 @@ describe('таблица заданий из ответа модели', () => {
     ])
     expect(rows.map(r => r.verdict)).toEqual(['correct', 'partial', 'wrong'])
   })
+
+  it('противоречие между полным баллом и ошибкой обязательной схемы оставляет балл на сверку', () => {
+    const rows = parseTasks([{
+      no: '1', verdict: 'correct', student_answer: '5', expected_answer: '5',
+      note: 'В обязательной схеме не указана сила трения.', reasoning_issue: 'incorrect_force_diagram',
+      points: 2, max_points: 2,
+    }], { points: true })
+    expect(reconcileTasks(rows)).toEqual([
+      expect.objectContaining({ no: '1', verdict: 'unchecked', points: null, max_points: 2 }),
+    ])
+  })
 })
 
 describe('балл из таблицы', () => {

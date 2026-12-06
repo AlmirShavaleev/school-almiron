@@ -485,6 +485,7 @@ export function ReviewTaskTable({
 
         {done && job && (
           <>
+            {job.integrity_assessment && <AiIntegrityNotice assessment={job.integrity_assessment} />}
             {job.readable === false && (
               <p className="rounded-lg bg-verdict-part-tint px-2.5 py-1.5 text-xs text-verdict-part-ink">
                 ИИ не смог разобрать работу — балл не предлагается. Причина ниже.
@@ -551,6 +552,43 @@ export function ReviewTaskTable({
         )}
       </div>
     </div>
+  )
+}
+
+const INTEGRITY_LEVEL_LABEL = {
+  no_signals: 'Явных признаков списывания не найдено',
+  review: 'Стоит сверить работу с заданием',
+  visible_ai_signals: 'ИИ отметил возможные признаки списывания',
+  insufficient: 'Недостаточно данных о самостоятельности',
+} as const
+
+const EVIDENCE_LABEL = {
+  chat_interface: 'Интерфейс ИИ-чата',
+  assistant_phrase: 'Реплика ИИ-ассистента',
+  different_problem: 'Фрагмент решения другой задачи',
+} as const
+
+function AiIntegrityNotice({ assessment }: { assessment: NonNullable<AiJobRow['integrity_assessment']> }) {
+  const label = INTEGRITY_LEVEL_LABEL[assessment.level]
+  if (!label) return null
+  return (
+    <section data-testid="ai-integrity-assessment" aria-label="Самостоятельность работы"
+      className={`rounded-lg px-2.5 py-2 text-xs ${assessment.evidence.length
+        ? 'bg-verdict-part-tint text-verdict-part-ink' : 'bg-graphite-100 text-graphite-600'}`}>
+      <p className="font-medium">{label}</p>
+      {assessment.evidence.length > 0 && (
+        <>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            {assessment.evidence.map(item => (
+              <li key={`${item.kind}:${item.fileName}:${item.page}:${item.quote}`} className="break-words">
+                {EVIDENCE_LABEL[item.kind]} · {item.fileName} · стр. {item.page} · <q>{item.quote}</q>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1">Проверьте фрагмент вручную. Пометка не влияет на баллы.</p>
+        </>
+      )}
+    </section>
   )
 }
 

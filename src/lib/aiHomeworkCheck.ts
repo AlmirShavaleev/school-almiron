@@ -8,6 +8,7 @@
  */
 
 import { CRITERIA_MISMATCH_HEAD } from '../../supabase/functions/check-homework-ai/points.ts'
+import type { IntegrityAssessment } from '../../supabase/functions/check-homework-ai/integrity.ts'
 
 export type AiJobStatus = 'pending' | 'processing' | 'done' | 'failed'
 export type AiConfidence = 'high' | 'medium' | 'low'
@@ -50,6 +51,7 @@ export interface AiJobRow {
   suggested_score: number | null
   confidence: AiConfidence | null
   summary: string | null
+  integrity_assessment?: IntegrityAssessment | null
   last_error: string | null
   /**
    * Был ли у проверки авторский эталон (§135): used — подставлен, missing — у

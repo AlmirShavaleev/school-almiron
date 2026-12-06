@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { ReviewTaskTable } from '@/components/courseProgram/ReviewTaskTable'
 import { referenceNotice, worksheetNotice, type AiJobRow } from '@/lib/aiHomeworkCheck'
 
@@ -30,13 +30,14 @@ const job = (over: Partial<AiJobRow> = {}): AiJobRow => ({
   ...over,
 })
 
-const panel = (over: Partial<AiJobRow> = {}) => render(
+const panel = (over: Partial<AiJobRow> = {}, onUseText?: (text: string) => void) => render(
   <ReviewTaskTable
     job={job(over)}
     findings={[]}
     running={false}
     error={null}
     onRun={async () => {}}
+    onUseText={onUseText}
   />,
 )
 
@@ -87,6 +88,25 @@ describe('ReviewTaskTable — плашка «без эталона»', () => {
     expect(screen.queryByTestId('ai-check-summary-toggle')).not.toBeInTheDocument()
     expect(screen.getByTestId('ai-check-score')).toBeInTheDocument()
     expect(screen.getByTestId('ai-check-run')).toBeInTheDocument()
+  })
+})
+
+describe('ReviewTaskTable — служебная отметка', () => {
+  it('показывает цитату и страницу, а ученику передаёт только разбор задачи', () => {
+    const onUseText = vi.fn()
+    panel({ integrity_assessment: {
+      level: 'visible_ai_signals',
+      evidence: [{ kind: 'chat_interface', fileName: 'решение.pdf', page: 2, quote: 'ChatGPT' }],
+    } }, onUseText)
+    expect(screen.getByTestId('ai-integrity-assessment')).toHaveTextContent('решение.pdf · стр. 2 · ChatGPT')
+    expect(screen.getByTestId('ai-check-score')).toHaveTextContent('80')
+    fireEvent.click(screen.getByTestId('ai-check-use-text'))
+    expect(onUseText).toHaveBeenCalledWith('Разбор')
+  })
+
+  it('не показывает отметку в старых проверках', () => {
+    panel()
+    expect(screen.queryByTestId('ai-integrity-assessment')).not.toBeInTheDocument()
   })
 })
 
