@@ -19,6 +19,12 @@ export interface HomeworkAiResponse {
   durationMs: number
 }
 
+class HomeworkAiBodyReadError extends Error {
+  constructor(readonly response: Response, cause: unknown) {
+    super('Не удалось прочитать ответ модели', { cause })
+  }
+}
+
 export type HomeworkAiSend = (
   baseUrl: string, model: string, purpose: HomeworkAiPurpose, kind: RequestKind, init: RequestInit,
   retryReason?: HomeworkAiRetryReason,
@@ -49,7 +55,10 @@ function shortString(value: unknown): string | null {
 export async function sendHomeworkAi(baseUrl: string, init: RequestInit): Promise<HomeworkAiResponse> {
   const started = Date.now()
   const response = await fetch(`${baseUrl}/chat/completions`, init)
-  const raw = await response.text().catch(() => '')
+  const raw = await response.text().catch(cause => {
+    if (response.ok) throw new HomeworkAiBodyReadError(response, cause)
+    return ''
+  })
   let payload: HomeworkAiResponse['payload'] = null
   try { payload = object(JSON.parse(raw)) } catch { /* a non-JSON provider error */ }
   return { response, payload, raw, durationMs: Date.now() - started }
@@ -102,7 +111,12 @@ export function createHomeworkAiUsage(
     try {
       result = await sendHomeworkAi(baseUrl, init)
     } catch (err) {
-      await finish({ status: 'transport_error', duration_ms: Date.now() - sentAt, retry_reason: retryReason })
+      const response = err instanceof HomeworkAiBodyReadError ? err.response : null
+      await finish({
+        status: 'transport_error', duration_ms: Date.now() - sentAt, retry_reason: retryReason,
+        http_status: response?.status ?? null,
+        provider_request_id: shortString(response?.headers.get('x-request-id')),
+      })
       throw err
     }
 

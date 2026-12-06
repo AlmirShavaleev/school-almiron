@@ -35,7 +35,7 @@ export interface HarnessState {
   /** Ошибка записи по таблице (insert/update/upsert). */
   writeErrors: Record<string, { message: string } | undefined>
   /** Ответ модели на /chat/completions. */
-  model: { status: number; body: unknown; headers?: Record<string, string> } | { throws: Error }
+  model: { status: number; body: unknown; headers?: Record<string, string>; bodyError?: Error } | { throws: Error }
   nextModel?: HarnessState['model']
   finish?: { data: boolean | null; error: { message: string } | null }
   db: DbCall[]
@@ -150,7 +150,10 @@ export async function fakeFetch(input: string | URL | Request, init?: RequestIni
     state.nextModel = undefined
   }
   if ('throws' in answer) throw answer.throws
-  return new Response(JSON.stringify(answer.body), {
+  const body = answer.bodyError
+    ? new ReadableStream({ start: controller => controller.error(answer.bodyError) })
+    : JSON.stringify(answer.body)
+  return new Response(body, {
     status: answer.status,
     headers: { 'Content-Type': 'application/json', ...answer.headers },
   })

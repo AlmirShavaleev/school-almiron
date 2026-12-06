@@ -240,6 +240,31 @@ describe('боевой путь (без benchmark)', () => {
     } })
   })
 
+  it('таймаут при чтении HTTP 200 закрывает проверку, сохраняя известный статус без расчётной цены', async () => {
+    const timeout = new DOMException('Timed out', 'TimeoutError')
+    const signals = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort(timeout))
+    state.model = { status: 200, body: null, bodyError: timeout, headers: { 'x-request-id': 'or-timeout' } }
+    const response = await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('ответ за 125 с'), job_id: 'job-1' })
+    expect(signals).toHaveBeenCalledWith(125000)
+    expect(state.fetches).toHaveLength(1)
+    expect(touched('topic_homework_ai_jobs').at(-1)?.ops[0][1]).toMatchObject({ status: 'failed' })
+    expect(touched('topic_homework_ai_finish')).toHaveLength(0)
+    expect(usageEnds()[0]).toMatchObject({ p_response: {
+      status: 'transport_error', http_status: 200, provider_request_id: 'or-timeout',
+    } })
+    expect(usageEnds()[0]).not.toHaveProperty('p_response.cost_usd')
+  })
+
+  it('после долгой подготовки оставляет время на завершение заявки', async () => {
+    vi.setSystemTime(100_000)
+    const clock = vi.spyOn(Date, 'now').mockReturnValueOnce(100_000).mockReturnValue(130_000)
+    const signals = vi.spyOn(AbortSignal, 'timeout')
+    await handler(post({ attempt_id: ATTEMPT_ID }))
+    expect(signals).toHaveBeenCalledWith(105000)
+    clock.mockRestore()
+  })
+
   it('402 закрывает задачу без повторного обращения к OpenRouter', async () => {
     state.model = { status: 402, body: { error: { message: 'Insufficient credits' } } }
     const response = await handler(post({ attempt_id: ATTEMPT_ID }))
@@ -300,6 +325,14 @@ describe('боевой путь (без benchmark)', () => {
     expect(await response.json()).toMatchObject({ error: expect.stringContaining('через 60 с') })
     expect(state.fetches).toHaveLength(1)
     expect(touched('topic_homework_ai_jobs').at(-1)?.ops[0][1]).toMatchObject({ status: 'failed' })
+  })
+
+  it('разовый запуск из очереди возвращает 429 без второго обращения', async () => {
+    state.tables['topic_homework_ai_jobs#inserted'] = { id: 'job-once' }
+    state.model = { status: 429, headers: { 'Retry-After': '0' }, body: {} }
+    const response = await handler(post({ attempt_id: ATTEMPT_ID, queue_recheck: true, single_grade_request: true }, SECRET))
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('429') })
+    expect(state.fetches).toHaveLength(1)
   })
 
   it('просроченная заявка не выдаётся за завершённую', async () => {

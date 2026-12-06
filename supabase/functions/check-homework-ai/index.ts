@@ -151,6 +151,10 @@ const JPEG_QUALITY = 80
  *     «взяты страницы 1–N из M» в разборе быть не должно).
  */
 const RENDER_BUDGET_MS = 1500
+const MODEL_TIMEOUT_MS = 90_000
+const QWEN_MODEL_TIMEOUT_MS = 125_000
+// Leave time to close the job and respond before the Edge gateway's idle timeout.
+const CHECK_DEADLINE_MS = 135_000
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -183,6 +187,7 @@ interface PageImage {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
+  const deadline = Date.now() + CHECK_DEADLINE_MS
 
   const url = Deno.env.get('SUPABASE_URL')!
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
@@ -209,12 +214,14 @@ Deno.serve(async (req) => {
     // только секрет CRON_SECRET. Модель — из тела (по белому списку замера)
     // или боевая. Результат — обычная задача в ai_jobs, черновик для учителя.
     let modelOverride: string | null = null
+    let retryRateLimit = true
     let requestedJobId: string
     if (isQueueRecheckRequest(body)) {
       const queued = await createQueueRecheckJob(req, body, admin, attemptId)
       if (queued instanceof Response) return queued
       requestedJobId = queued.jobId
       modelOverride = queued.model
+      retryRateLimit = body.single_grade_request !== true
     } else {
       // Шаг 1. Права и заявка — одним вызовом, от имени преподавателя.
       const asUser = createClient(url, anonKey, {
@@ -252,8 +259,10 @@ Deno.serve(async (req) => {
       send: createHomeworkAiUsage((name, args) => admin.rpc(name, args), {
         operation: 'check', operationId: jobId, attemptId, jobId,
       }),
-      timeoutMs: 90_000,
+      timeoutMs: model === QWEN_FLASH_MODEL ? QWEN_MODEL_TIMEOUT_MS : MODEL_TIMEOUT_MS,
+      deadline,
       recoverProviderErrors: true,
+      retryRateLimit,
       logTag: { model, jobId },
     })
     const { reference, worksheet, skipped, filtered, tasks, droppedFindings, readable, suggestedScore, confidence, criteriaGrade } = check
@@ -418,7 +427,9 @@ async function runCheck(
     logTag: Record<string, unknown>
     probe?: CheckProbe
     timeoutMs?: number
+    deadline?: number
     recoverProviderErrors?: boolean
+    retryRateLimit?: boolean
     compact?: boolean
   },
 ): Promise<CheckResult> {
@@ -577,12 +588,24 @@ async function runCheck(
       ]),
       ...homeworkAiUsageOptions(baseUrl),
     }),
-    ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),
   }
-  const send = (retryReason: 'rate_limit_429' | null = null) => opts.send(baseUrl, model, 'grade', 'vision', requestInit, retryReason)
+  const send = async (retryReason: 'rate_limit_429' | null = null) => {
+    const remaining = (opts.deadline ?? Number.POSITIVE_INFINITY) - Date.now()
+    const timeoutMs = Math.min(opts.timeoutMs ?? MODEL_TIMEOUT_MS, remaining)
+    if (timeoutMs <= 0) throw new Error('Истекло время подготовки работы к проверке')
+    const signal = AbortSignal.timeout(timeoutMs)
+    try {
+      return await opts.send(baseUrl, model, 'grade', 'vision', { ...requestInit, signal }, retryReason)
+    } catch (error) {
+      if (signal.aborted) {
+        throw new Error(`ИИ не прислал полный ответ за ${Math.ceil(timeoutMs / 1000)} с. Проверка не завершена.`, { cause: error })
+      }
+      throw error
+    }
+  }
   let result = await send()
   const recover = opts.recoverProviderErrors && providerOf(baseUrl) === 'openrouter.ai'
-  if (recover && result.response.status === 429) {
+  if (recover && opts.retryRateLimit !== false && result.response.status === 429) {
     const delay = retryDelay(result.response.headers.get('Retry-After'))
     if (delay <= 5_000) {
       await new Promise(resolve => setTimeout(resolve, delay))
