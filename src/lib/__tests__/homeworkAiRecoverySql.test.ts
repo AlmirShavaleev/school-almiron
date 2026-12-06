@@ -34,7 +34,7 @@ it('commits AI findings once, rolls back a failed write and rejects an expired c
         values ('${job}', '${job}', 'processing', '${started}');
     `)
     await db.exec(migration('20261204160723_homework_ai_recovery.sql'))
-    await db.exec(migration('_pending/homework_ai_integrity_assessment.sql'))
+    await db.exec(migration('20261206153552_homework_ai_integrity_assessment.sql'))
 
     const finding = { file_id: file, page: 1, position: 0, rect_x: 0, rect_y: 0, rect_w: 0.1, rect_h: 0.1, category: 'calc', text: 'Check' }
     const integrityAssessment = {
