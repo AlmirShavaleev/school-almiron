@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as telegram from '../../supabase/functions/_shared/variant-telegram'
 import * as reminders from '../../supabase/functions/_shared/student-reminders'
 import * as digest from '../../supabase/functions/_shared/homework-digest'
+import * as assignment from '../../supabase/functions/_shared/homework-assignment'
 
 const source = readFileSync('supabase/functions/process-notification-queue/index.ts', 'utf8')
 const workerJs = ts.transpileModule(source, {
@@ -59,6 +60,7 @@ function fixture() {
     '../_shared/variant-telegram.ts': telegram,
     '../_shared/student-reminders.ts': reminders,
     '../_shared/homework-digest.ts': digest,
+    '../_shared/homework-assignment.ts': assignment,
   }
   const serve = vi.fn<(handler: (request: Request) => Promise<Response>) => void>()
   const env = { get: (name: string) => name === 'APP_URL' ? settings.appUrl : 'mock-secret' }

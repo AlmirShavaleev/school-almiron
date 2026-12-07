@@ -9,6 +9,7 @@ import {
   buildVariantDeadlineTelegramMessage,
   classifyTelegramError,
   escapeHtml,
+  formatDay,
   formatWhen,
   isTelegramPreferenceEnabled,
 } from '../_shared/variant-telegram.ts'
@@ -42,6 +43,61 @@ interface QueueItem {
   entity_id?:        string | null
   payload:           Record<string, unknown>
   attempts:          number
+}
+
+type QueueClient = ReturnType<typeof createClient>
+type TopicDetails = { kind: string; title: string }
+type WorkWindow = { opens_at: string | null; closes_at: string | null }
+
+function assignmentTopicRecord(topics: TopicDetails | TopicDetails[] | null) {
+  return Array.isArray(topics) ? topics[0] : topics
+}
+
+async function refreshHomeworkAssignment(client: QueueClient, item: QueueItem) {
+  // The parent, group window and recipient's override are read in one snapshot.
+  // The left embed retains assignments whose recipient has no personal window.
+  const { data, error } = await client.from('topic_homework').select(
+    'is_published, due_at, opens_at, closes_at, topics!inner(kind,title), personal:topic_homework_personal_windows(opens_at,closes_at,students!inner(profile_id))',
+  ).eq('id', item.entity_id).eq('personal.students.profile_id', item.profile_id).maybeSingle()
+  if (error) throw new Error('Work assignment details lookup failed')
+  const work = data as (WorkWindow & {
+    is_published: boolean; due_at: string | null; topics: TopicDetails | TopicDetails[] | null; personal: WorkWindow[]
+  }) | null
+  if (!work?.is_published) return null
+  const topic = assignmentTopicRecord(work.topics)
+  if (!topic) return null
+  const window = topic.kind === 'control' || topic.kind === 'check' ? work.personal?.[0] ?? work : null
+  return {
+    ...item.payload, work_kind: topic.kind, topic_title: topic.title, due_date: work.due_at,
+    opens_at: window?.opens_at ?? null, deadline_at: window?.closes_at ?? null,
+  }
+}
+
+const topicUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function digestTopicId(item: Record<string, unknown>): string | null {
+  if (typeof item.topic_id === 'string' && topicUuid.test(item.topic_id)) return item.topic_id
+  // Older digests have only the canonical topic link.
+  const linked = typeof item.link === 'string' ? /^\/my-course\/[^/]+\/topic\/([^/?#]+)(?:[?#]|$)/.exec(item.link)?.[1] : null
+  return linked && topicUuid.test(linked) ? linked : null
+}
+
+async function refreshHomeworkDigest(client: QueueClient, payload: Record<string, unknown>) {
+  if (!Array.isArray(payload.items)) return payload
+  const entries = payload.items
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+    .map(item => ({ item, topicId: digestTopicId(item) }))
+  const ids = [...new Set(entries.flatMap(({ topicId }) => topicId ? [topicId] : []))]
+  const deadlines = new Map<string, string | null>()
+  for (let offset = 0; offset < ids.length; offset += 100) {
+    const { data, error } = await client.from('topic_homework').select('topic_id,due_at,topics!inner(kind)')
+      .eq('is_published', true).eq('topics.kind', 'lesson').in('topic_id', ids.slice(offset, offset + 100))
+    if (error) throw new Error('Homework digest deadlines lookup failed')
+    for (const work of data ?? []) deadlines.set(work.topic_id, work.due_at)
+  }
+  const items = entries.flatMap(({ item, topicId }) => !topicId ? [item]
+    : deadlines.has(topicId) ? [{ ...item, due_date: deadlines.get(topicId) }] : [])
+  return items.length ? { ...payload, count: items.length, items } : null
 }
 
 /**
@@ -564,29 +620,18 @@ Deno.serve(async (req: Request) => {
         continue
       }
 
-      // Отправляем в Telegram
-      // Rows already queued by the old manual RPC lack the work type. Read it
-      // only for those rows. Finished messages and the outbox payload stay as-is.
-      if (item.event_type === 'new_homework' && item.entity_type === 'topic_homework'
-        && item.entity_id && item.payload.work_kind == null) {
-        const { data: work, error: workError } = await supabase.from('topic_homework')
-          .select('due_at, closes_at, topics!inner(kind, title)')
-          .eq('id', item.entity_id).maybeSingle()
-        if (workError) throw new Error('Work assignment details lookup failed')
-        if (work) {
-          const topic = Array.isArray(work.topics) ? work.topics[0] : work.topics
-          let deadline = work.closes_at
-          if (topic?.kind === 'control' || topic?.kind === 'check') {
-            const { data: personal, error: personalError } = await supabase.from('topic_homework_personal_windows')
-              .select('closes_at, students!inner(profile_id)')
-              .eq('homework_id', item.entity_id).eq('students.profile_id', item.profile_id).maybeSingle()
-            if (personalError) throw new Error('Personal work deadline lookup failed')
-            deadline = personal?.closes_at ?? deadline
-          }
-          item.payload = { ...item.payload, work_kind: topic?.kind, topic_title: topic?.title,
-            due_date: work.due_at, deadline_at: deadline }
-        }
+      // Read again on each delivery attempt, after preferences and quiet hours.
+      const isTopicAssignment = (item.event_type === 'new_homework' || item.event_type === 'work_assigned')
+        && item.entity_type === 'topic_homework' && item.entity_id
+      const payload = isTopicAssignment ? await refreshHomeworkAssignment(supabase, item)
+        : item.event_type === 'new_homework_digest' ? await refreshHomeworkDigest(supabase, item.payload)
+        : item.payload
+      if (!payload) {
+        await supabase.from('notification_queue').update({ status: 'cancelled', processing_at: null }).eq('id', item.id)
+        results.skipped++
+        continue
       }
+      item.payload = payload
       const message = buildMessage(item, appUrl)
       if (isWorkPlan && planKind === 'published' && !message.replyMarkup) {
         await retryDelivery(item, 'Could not build the work plan link')

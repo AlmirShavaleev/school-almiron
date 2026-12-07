@@ -29,11 +29,11 @@ async function fixture() {
     create table modules (id uuid primary key, course_id uuid, order_index integer default 0);
     create table topics (id uuid primary key, module_id uuid, title text, kind text, order_index integer default 0,
       is_open boolean default true, available_from date);
-    create table topic_homework (id uuid primary key, topic_id uuid, title text, due_at date, closes_at timestamptz,
+    create table topic_homework (id uuid primary key, topic_id uuid, title text, due_at date, closes_at timestamptz, opens_at timestamptz,
       is_published boolean default false, published_at timestamptz, published_via text);
     create table topic_homework_files (homework_id uuid);
     create table topic_homework_attempts (homework_id uuid, student_id uuid, status text);
-    create table topic_homework_personal_windows (homework_id uuid, student_id uuid, closes_at timestamptz);
+    create table topic_homework_personal_windows (homework_id uuid, student_id uuid, closes_at timestamptz, opens_at timestamptz);
     create table groups (id uuid primary key, course_id uuid);
     create table students (id uuid primary key, profile_id uuid, is_active boolean default true);
     create table group_students (group_id uuid, student_id uuid, joined_at timestamptz);
@@ -75,7 +75,8 @@ async function fixture() {
       ('${legacy}','${legacy}','Домашнее задание',null,null,true),
       ('${scheduled}','${scheduled}','Домашнее задание',null,null,false);
     insert into topic_homework_files values ('${scheduled}');
-    insert into topic_homework_personal_windows values ('${control}','${classmate}','2026-12-07 16:20+03');
+    update topic_homework set opens_at='2026-12-07 13:10+03' where id='${control}';
+    insert into topic_homework_personal_windows values ('${control}','${classmate}','2026-12-07 16:20+03','2026-12-07 15:30+03');
     insert into notification_queue(profile_id,channel,event_type,entity_type,entity_id,deduplication_key,payload,status,sent_at,scheduled_for)
       values ('${pupil}','telegram','new_homework','topic_homework','${legacy}','legacy',
         '{"title":"Ранее назначенная работа"}','sent','2026-12-07 11:36+03',now());
@@ -106,9 +107,12 @@ it('назначает контрольную, самостоятельную и
     expect(rows).toMatchObject([
       { profile_id: pupil, event_type: 'work_assigned', payload: {
         work_kind: 'control', topic_title: 'Контрольная работа "Законы сохранения"', due_date: null,
-        deadline_at: '2026-12-07T11:00:00+00:00', link: `/my-course/${group}/topic/${control}?tab=homework`,
+        opens_at: '2026-12-07T10:10:00+00:00', deadline_at: '2026-12-07T11:00:00+00:00',
+        link: `/my-course/${group}/topic/${control}?tab=homework`,
       } },
-      { profile_id: classmate, event_type: 'work_assigned', payload: { work_kind: 'control', deadline_at: '2026-12-07T13:20:00+00:00' } },
+      { profile_id: classmate, event_type: 'work_assigned', payload: {
+        work_kind: 'control', opens_at: '2026-12-07T12:30:00+00:00', deadline_at: '2026-12-07T13:20:00+00:00',
+      } },
     ])
     expect((await db.query('select event_type,payload from notification_queue where entity_id=$1', [check])).rows)
       .toMatchObject(Array.from({ length: 2 }, () => ({ event_type: 'work_assigned', payload: { work_kind: 'check', deadline_at: null } })))

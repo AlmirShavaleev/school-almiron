@@ -53,6 +53,7 @@ begin
            'work_kind', v_hw.work_kind,
            'course_title', v_course_title,
            'due_date', v_hw.due_at,
+           'opens_at', case when v_hw.work_kind <> 'lesson' then coalesce(w.opens_at, v_hw.opens_at) end,
            'deadline_at', case when v_hw.work_kind <> 'lesson' then coalesce(w.closes_at, v_hw.closes_at) end,
            'link', '/my-course/' || g.id || '/topic/' || v_hw.topic_id || '?tab=homework'
          ),
@@ -211,6 +212,7 @@ begin
                      'course_title', course_title,
                      'title',        title,
                      'topic_title',  topic_title,
+                     'topic_id',     topic_id,
                      'due_date',     to_char(due_at, 'YYYY-MM-DD'),
                      'link',         '/my-course/' || group_id || '/topic/' || topic_id || '?tab=homework')
                    order by course_title, course_id, m_ord, t_ord, title), '[]'::jsonb) from it),

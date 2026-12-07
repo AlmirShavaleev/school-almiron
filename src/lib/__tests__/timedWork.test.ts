@@ -71,6 +71,13 @@ describe('время по Москве', () => {
     expect(durationLabel(TEN, TEN)).toBe('')
     expect(durationLabel(null, TEN)).toBe('')
   })
+
+  it('при переносе с 01:10 на 13:10 сохраняет новый московский час', () => {
+    const previous = parseWindowDraft({ date: '2026-12-07', opens: '01:10', closes: '02:00' })
+    const moved = parseWindowDraft({ date: '2026-12-07', opens: '13:10', closes: '14:00' })
+    expect(previous).toEqual({ kind: 'ok', opensAt: '2026-12-06T22:10:00.000Z', closesAt: '2026-12-06T23:00:00.000Z' })
+    expect(moved).toEqual({ kind: 'ok', opensAt: '2026-12-07T10:10:00.000Z', closesAt: '2026-12-07T11:00:00.000Z' })
+  })
 })
 
 describe('отсчёт и таймер', () => {

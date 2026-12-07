@@ -40,6 +40,18 @@ describe('карточка назначения работы в Telegram', () =>
     expect(result.replyMarkup).toEqual({ inline_keyboard: [[{ text: 'Открыть задание', url: app + '/homeworks/old-id' }]] })
   })
 
+  it('показывает обе московские даты, если работа заканчивается после полуночи', () => {
+    const result = buildHomeworkAssignmentTelegramMessage({
+      work_kind: 'check', topic_title: 'Энергия',
+      opens_at: `${year}-12-07T20:45:00Z`, deadline_at: `${year}-12-07T21:25:00Z`,
+    }, app)
+    expect(result.text).toContain('Дата: 7 декабря — 8 декабря')
+    expect(result.text).toContain('Начало: 23:45 МСК')
+    expect(result.text).toContain('Окончание: 00:25 МСК')
+    expect(result.text).toContain('Продолжительность: 40 мин')
+    expect(result.text).not.toContain('Сдать до')
+  })
+
   it.each(['new_homework', 'work_assigned', 'new_homework_digest'])('соблюдает переключатели для %s', event => {
     expect(isTelegramPreferenceEnabled(event, { telegram: true, homework: false })).toBe(false)
     expect(isTelegramPreferenceEnabled(event, { telegram: false, homework: true })).toBe(false)
