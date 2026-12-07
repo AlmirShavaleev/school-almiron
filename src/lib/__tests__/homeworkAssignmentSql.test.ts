@@ -28,7 +28,7 @@ async function fixture() {
     create table courses (id uuid primary key, title text, is_template boolean default false);
     create table modules (id uuid primary key, course_id uuid, order_index integer default 0);
     create table topics (id uuid primary key, module_id uuid, title text, kind text, order_index integer default 0,
-      is_open boolean default true, available_from timestamptz);
+      is_open boolean default true, available_from date);
     create table topic_homework (id uuid primary key, topic_id uuid, title text, due_at date, closes_at timestamptz,
       is_published boolean default false, published_at timestamptz, published_via text);
     create table topic_homework_files (homework_id uuid);
@@ -50,7 +50,11 @@ async function fixture() {
       $$ select current_setting('test.can_manage', true) = 'on' $$;
     create function course_of_topic(uuid) returns uuid language sql stable as
       $$ select m.course_id from topics t join modules m on m.id=t.module_id where t.id=$1 $$;
-    create function topic_open_now(boolean,timestamptz) returns boolean language sql stable as $$ select $1 $$;
+    create table test_topic_progress (student_id uuid, topic_id uuid, is_open boolean);
+    create function progress_open_by_student(uuid[],uuid[]) returns jsonb language sql stable as $$
+      select jsonb_object_agg(student_id::text || ':' || topic_id::text, is_open)
+      from test_topic_progress where student_id=any($2) $$;
+    create function topic_open_now(boolean,date) returns boolean language sql stable as $$ select $1 $$;
     insert into courses(id,title) values ('${course}','Физика ЕГЭ 10А');
     insert into modules(id,course_id) values ('${module}','${course}');
     insert into groups values ('${group}','${course}'), ('${anotherGroup}','${course}');
@@ -77,6 +81,7 @@ async function fixture() {
         '{"title":"Ранее назначенная работа"}','sent','2026-12-07 11:36+03',now());
   `)
   await db.exec(sqlFunction('20260803170433_notification_card_titles_and_iso_due_date.sql', 'topic_homework_card_title'))
+  await db.exec(sqlFunction('20261013081000_288_1_open_states.sql', 'topic_open_with'))
   for (const name of ['topic_homework_digest_due_at', '_topic_homework_ru_day', '_topic_homework_autopublish']) {
     await db.exec(sqlFunction(digestMigration, name))
   }
@@ -120,18 +125,22 @@ it('сводка и колокольчик получают только нас�
   const db = await fixture()
   try {
     await db.query("select _topic_homework_autopublish(array[$1]::uuid[], 'topic')", [scheduled])
+    await db.query('update topics set is_open=false where id=$1', [scheduled])
+    await db.query('insert into test_topic_progress values ($1,$3,true),($2,$3,true)', [pupil, disconnected, scheduled])
     expect((await db.query("select _topic_homework_digest_enqueue($1,now()) as n", [[control, check]])).rows)
       .toEqual([{ n: 0 }])
     await db.exec("update topic_homework_digest set queued_at='2026-12-07 11:00+03'")
     await db.query("insert into topic_homework_digest(profile_id,homework_id,student_id,queued_at) values ($1,$2,$1,'2026-12-07 11:00+03')", [pupil, control])
     const flush = () => db.query<{ result: { items: number; dropped: number } }>(
       "select topic_homework_digest_flush('2026-12-07 12:00+03') as result")
-    expect((await flush()).rows[0].result).toMatchObject({ items: 3, dropped: 1, telegram: 2 })
+    expect((await flush()).rows[0].result).toMatchObject({ items: 2, dropped: 2, telegram: 1 })
     expect((await flush()).rows[0].result.items).toBe(0)
+    expect((await db.query('select drop_reason from topic_homework_digest where profile_id=$1 and homework_id=$2', [classmate, scheduled])).rows)
+      .toEqual([{ drop_reason: 'closed' }])
     expect((await db.query("select payload from notification_queue where event_type='new_homework_digest'")).rows)
-      .toMatchObject(Array.from({ length: 2 }, () => ({
+      .toMatchObject([{
         payload: { count: 1, items: [{ topic_title: 'Маятник', due_date: null }] },
-      })))
+      }])
     expect((await db.query('select title,message from notifications where user_id=$1', [disconnected])).rows)
       .toEqual([{ title: 'Новое домашнее задание', message: 'Курс: Физика ЕГЭ 10А\nТема: Маятник' }])
   } finally { await db.close() }

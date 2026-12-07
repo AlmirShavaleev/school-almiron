@@ -155,7 +155,12 @@ begin
                when h.id is null or not h.is_published then 'unpublished'
                when t.kind in ('check', 'control') then 'timed'
                when t.kind is distinct from 'lesson' then 'non_homework_type'
-               when not public.topic_open_now(t.is_open, t.available_from) then 'closed'
+               -- Preserve the student's progress-based access from migration 20261013081000.
+               when not public.topic_open_with((
+                 select public.progress_open_by_student(null, array(
+                   select s2.id from public.students s2 where s2.profile_id = v_p.profile_id
+                 ))
+               ), d.student_id::text || ':' || t.id::text, t.is_open, t.available_from) then 'closed'
                when s.is_active is false or not exists (
                  select 1 from group_students gs join groups g on g.id = gs.group_id
                   where gs.student_id = d.student_id and g.course_id = m.course_id) then 'left'
