@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { useAuthStore } from '@/store/authStore'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
@@ -13,6 +13,7 @@ import { getPendingTeacherJoinLinkPath } from '@/lib/teacherJoinLinkSession'
 import { getPendingSubscribePath } from '@/lib/subscription/pendingSubscribe'
 import { SchoolMark } from '@/components/brand/SchoolMark'
 import { ReadOnlyBanner } from '@/components/layout/ReadOnlyBanner'
+import { workPlanLoginPath } from '@/lib/studentWorkPlan'
 
 const schema = z.object({
   email: z.string().email('Введите корректный email'),
@@ -33,6 +34,8 @@ const DEMO_ACCOUNTS = IS_DEV ? [
 export function LoginPage() {
   const { signIn } = useAuth()
   const navigate = useNavigate()
+  const { state } = useLocation()
+  const workPlan = workPlanLoginPath((state as { workPlan?: unknown } | null)?.workPlan)
   const profile = useAuthStore(state => state.profile)
   const [error, setError] = useState('')
 
@@ -49,7 +52,7 @@ export function LoginPage() {
       } else {
         setError('Неверный email или пароль')
       }
-    } else {
+    } else if (!workPlan) {
       navigate(getPendingInvitePath() || getPendingTeacherJoinLinkPath() || getPendingSubscribePath() || '/dashboard')
     }
   }
@@ -70,6 +73,7 @@ export function LoginPage() {
   // в ту же ловушку, что и главная: персонал с чужим сохранённым приглашением
   // уезжал бы на `/join` вместо своего кабинета.
   if (profile) {
+    if (workPlan && profile.role === 'student') return <Navigate to={workPlan} replace />
     const pendingPath = getPendingInvitePath(profile.role) || getPendingTeacherJoinLinkPath(profile.role) || getPendingSubscribePath(profile.role)
     return <Navigate to={pendingPath || '/dashboard'} replace />
   }
