@@ -9,16 +9,18 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
  * снят сразу (перечитали my_work_mode). Учитель и предпросмотр — без режима.
  */
 const rpc = vi.hoisted(() => ({ result: null as unknown, calls: [] as string[] }))
+const signIn = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/safeRpc', () => ({
   safeRpc: vi.fn(async (fn: string) => { rpc.calls.push(fn); return { data: rpc.result, error: null } }),
 }))
-vi.mock('@/hooks/useAuth', () => ({ useAuth: () => ({ signOut: vi.fn() }) }))
+vi.mock('@/hooks/useAuth', () => ({ useAuth: () => ({ signIn, signOut: vi.fn() }) }))
 vi.mock('@/hooks/useSidebarBadges', () => ({ useSidebarBadges: () => ({}) }))
 vi.mock('@/components/demo/ImpersonationBanner', () => ({ ImpersonationBanner: () => null }))
 vi.mock('@/components/shared/SupportWidget', () => ({ SupportWidget: () => <div data-testid="support-widget" /> }))
 vi.mock('@/components/shared/TelegramOnboarding', () => ({ TelegramOnboarding: () => null }))
 
 import { DashboardLayout } from '@/components/layout/DashboardLayout'
+import { LoginPage } from '@/pages/auth/LoginPage'
 import { useAuthStore } from '@/store/authStore'
 import { refreshWorkMode, useWorkModeStore } from '@/store/workModeStore'
 
@@ -57,11 +59,42 @@ function renderAt(path: string) {
           <Route path="/dashboard" element={<Page label="home" />} />
           <Route path="/achievements" element={<Page label="ach" />} />
           <Route path="/my-course/:g/topic/:t" element={<Page label="topic" />} />
+          <Route path="/my-work-plan/:id" element={<Page label="plan" />} />
         </Route>
+        <Route path="/login" element={<LoginPage />} />
       </Routes>
     </MemoryRouter>,
   )
 }
+
+it('после входа по ссылке из Telegram открывает тот же назначенный план', async () => {
+  const path = '/my-work-plan/7ed269d9-4ecd-4445-9734-fa1ea494862c'
+  rpc.result = { active: false }
+  useWorkModeStore.getState().reset()
+  useAuthStore.setState({ profile: null, loading: false })
+  signIn.mockResolvedValue({ error: null })
+  renderAt(path)
+  fireEvent.change(await screen.findByTestId('login-email'), { target: { value: 'student@example.test' } })
+  fireEvent.change(screen.getByTestId('login-password'), { target: { value: 'test-password' } })
+  fireEvent.click(screen.getByTestId('login-submit'))
+  await waitFor(() => expect(signIn).toHaveBeenCalledWith('student@example.test', 'test-password'))
+  expect(screen.getByTestId('login-email')).toBeInTheDocument()
+  act(() => setProfile('student'))
+  expect(await screen.findByTestId('page')).toHaveTextContent(`plan:${path}`)
+})
+
+it('игнорирует внешний адрес вместо ссылки на план при входе', async () => {
+  setProfile('student')
+  render(
+    <MemoryRouter initialEntries={[{ pathname: '/login', state: { workPlan: '//external.example/my-work-plan/id' } }]}>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/dashboard" element={<Page label="home" />} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  expect(await screen.findByTestId('page')).toHaveTextContent('home:/dashboard')
+})
 
 describe('Режим работы в кабинете (§263)', () => {
   beforeEach(() => {

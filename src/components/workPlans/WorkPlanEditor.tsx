@@ -33,7 +33,7 @@ function initialPlan(studentId: string | null, today: string, plan?: WorkPlan): 
     note: plan.note, status: plan.status, notify: plan.notify,
   } : {
     id: crypto.randomUUID(), student_id: studentId, title: '', starts_on: today,
-    daily_minutes: defaultMinutes, course_ids: [], note: '', status: 'draft', notify: false,
+    daily_minutes: defaultMinutes, course_ids: [], note: '', status: 'draft', notify: true,
   }
 }
 
@@ -255,7 +255,7 @@ export function WorkPlanEditor({ studentId, today, plan, courseSelection, onSave
           ) : <p className="mt-2 text-sm text-graphite-600">Добавьте темы из списка выше.</p>}
         </Card>
         {draft.status !== 'template' && <label className="flex min-h-10 items-center gap-2 text-sm text-graphite-700">
-          <input type="checkbox" checked={draft.notify} onChange={e => change('notify', e.target.checked)} /> Уведомлять о плане. Итог получат ученик и автор плана
+          <input type="checkbox" checked={draft.notify} onChange={e => change('notify', e.target.checked)} /> Уведомлять о плане в кабинете и Telegram
         </label>}
       </fieldset>
       {error && <p role="alert" className="rounded-xl bg-verdict-bad-tint p-3 text-sm text-verdict-bad-ink">{error}</p>}
