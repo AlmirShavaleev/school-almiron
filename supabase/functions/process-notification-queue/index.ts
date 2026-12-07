@@ -109,7 +109,7 @@ function buildMessage(item: QueueItem, appUrl: string) {
     if (raw && !markup) {
       console.warn(
         `process-notification-queue: кнопка не собрана (event=${item.event_type}). ` +
-        `APP_URL пуст, localhost или не абсолютный — сообщение уйдёт без ссылки.`,
+        'Проверьте ссылку и публичный адрес APP_URL.',
       )
     }
     return markup
@@ -407,11 +407,35 @@ function buildMessage(item: QueueItem, appUrl: string) {
     case 'student_reminder':
       return buildStudentReminderTelegramMessage(p, appUrl)
 
-    case 'student_work_plan':
+    case 'student_work_plan': {
+      const published = p.kind === 'published'
+      const replyMarkup = button(p.link, published ? 'Перейти к плану' : 'Открыть план')
+      if (published && p.starts_on && p.ends_on && p.due_on) {
+        const start = String(p.starts_on)
+        const end = String(p.ends_on)
+        const period = start === end ? formatDay(end)
+          : start.slice(0, 7) === end.slice(0, 7) ? `${Number(start.slice(8, 10))}–${formatDay(end)}`
+          : `${formatDay(start)} — ${formatDay(end)}`
+        const quantity = typeof p.task_count === 'number'
+          ? `📝 ${p.has_unquantified_homework ? 'Онлайн-задач' : 'Количество задач'}: ${p.task_count}`
+          : `📝 Пунктов плана: ${esc(p.item_count)}`
+        return {
+          text: [
+            `📚 <b>${esc(p.title ?? 'Тебе назначен новый план работы!')}</b>\n`,
+            p.course_titles ? `📖 Курс: ${esc(p.course_titles)}` : '',
+            `🎯 План: ${esc(p.plan_title ?? p.message)}`,
+            `📅 Период: ${esc(period)}`,
+            quantity,
+            `⏳ Срок выполнения: ${esc(formatDay(p.due_on))}`,
+          ].filter(Boolean).join('\n'),
+          replyMarkup,
+        }
+      }
       return {
         text: `<b>${esc(p.title ?? 'План работы')}</b>\n${esc(p.message ?? '')}`,
-        replyMarkup: button(p.link, 'Открыть план'),
+        replyMarkup,
       }
+    }
 
     default:
       return {
@@ -462,15 +486,31 @@ Deno.serve(async (req: Request) => {
 
   const results = { sent: 0, failed: 0, skipped: 0 }
 
+  async function retryDelivery(item: QueueItem, reason: string, retryAfter?: unknown) {
+    const attempts = item.attempts + 1
+    const final = attempts >= MAX_RETRY
+    const wait = typeof retryAfter === 'number' && Number.isSafeInteger(retryAfter) && retryAfter > 0
+      ? retryAfter : item.event_type === 'student_work_plan' ? 60 * attempts : null
+    const { error } = await supabase.from('notification_queue').update({
+      status: final ? 'failed' : 'pending',
+      attempts,
+      processing_at: null,
+      last_error: reason,
+      ...(!final && wait != null ? { scheduled_for: new Date(Date.now() + wait * 1_000).toISOString() } : {}),
+    }).eq('id', item.id)
+    if (error) console.error('process-notification-queue: retry status could not be saved:', error.message)
+  }
+
   for (const item of (items ?? []) as QueueItem[]) {
     try {
       // Проверяем активное Telegram-подключение
-      const { data: conn } = await supabase
+      const { data: conn, error: connectionError } = await supabase
         .from('telegram_connections')
         .select('telegram_chat_id, is_enabled')
         .eq('profile_id', item.profile_id)
         .is('disconnected_at', null)
         .maybeSingle()
+      if (connectionError) throw new Error('Telegram connection lookup failed')
 
       if (!conn?.is_enabled || !conn.telegram_chat_id) {
         await supabase
@@ -488,18 +528,20 @@ Deno.serve(async (req: Request) => {
       const prefCols = 'telegram, homework, lesson, checked, lesson_changed, telegram_variant_assignments, overdue' +
         (isReminder ? ', ' + REMINDER_KINDS.map(k => k.prefColumn).join(', ') : '') +
         (isWorkPlan ? ', remind_hw_due_tomorrow' : '')
-      const { data: prefs } = await supabase
+      const { data: prefs, error: prefsError } = await supabase
         .from('notification_prefs')
         .select(prefCols)
         .eq('user_id', item.profile_id)
         .maybeSingle()
+      if (prefsError) throw new Error('Telegram preferences lookup failed')
 
       // Напоминание ученика гасится, если ученик выключил вид, если очередь
       // взяла его в тишину (22:00–08:00 МСК) или слишком поздно (проверочная
       // уже началась, окно уже закрылось).
       const now = new Date()
       const planKind = item.payload?.kind
-      const channelEnabled = isTelegramPreferenceEnabled(item.event_type, isWorkPlan && !prefs ? { telegram: true } : prefs)
+      const channelEnabled = isTelegramPreferenceEnabled(item.event_type, isWorkPlan
+        ? { ...prefs, telegram: prefs?.telegram ?? true } : prefs)
       const prefEnabled = channelEnabled &&
         (!isWorkPlan || ['published', 'updated', 'deadline', 'completed'].includes(planKind) &&
           (planKind !== 'deadline' || prefs?.remind_hw_due_tomorrow !== false)) &&
@@ -526,6 +568,11 @@ Deno.serve(async (req: Request) => {
 
       // Отправляем в Telegram
       const message = buildMessage(item, appUrl)
+      if (isWorkPlan && planKind === 'published' && !message.replyMarkup) {
+        await retryDelivery(item, 'Could not build the work plan link')
+        results.failed++
+        continue
+      }
       const tgRes = await fetch(`${TG_API}/bot${botToken}/sendMessage`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -543,14 +590,17 @@ Deno.serve(async (req: Request) => {
         if (item.event_type === 'support_request') {
           await sendSupportAttachments(supabase, botToken, String(conn.telegram_chat_id), item.payload)
         }
-        await supabase
+        const { error: sendStatusError } = await supabase
           .from('notification_queue')
           .update({
             status:   'sent',
             sent_at:  new Date().toISOString(),
             attempts: item.attempts + 1,
+            processing_at: null,
+            last_error: null,
           })
           .eq('id', item.id)
+        if (sendStatusError) console.error('process-notification-queue: sent status could not be saved:', sendStatusError.message)
         results.sent++
         continue
       }
@@ -607,35 +657,13 @@ Deno.serve(async (req: Request) => {
       }
 
       // Временная ошибка (429, 5xx, network) — retry если < MAX_RETRY
-      const isFinal = newAttempts >= MAX_RETRY
-      await supabase
-        .from('notification_queue')
-        .update({
-          status:       isFinal ? 'failed' : 'pending',
-          attempts:     newAttempts,
-          last_error:   errInfo.safeMessage,
-          // Для 429 откладываем на retry_after секунд если доступно
-          ...(tgRes.status === 429 && tgBody.parameters?.retry_after
-            ? { scheduled_for: new Date(Date.now() + (tgBody.parameters.retry_after as number) * 1000).toISOString() }
-            : {}),
-        })
-        .eq('id', item.id)
+      await retryDelivery(item, errInfo.safeMessage, tgRes.status === 429 ? tgBody.parameters?.retry_after : undefined)
       results.failed++
 
     } catch (e) {
       // Сетевой сбой / timeout — временная ошибка
-      const errMsg      = e instanceof Error ? e.message : 'network error'
-      const newAttempts = item.attempts + 1
-      const isFinal     = newAttempts >= MAX_RETRY
-
-      await supabase
-        .from('notification_queue')
-        .update({
-          status:     isFinal ? 'failed' : 'pending',
-          attempts:   newAttempts,
-          last_error: `Network: ${errMsg.substring(0, 200)}`,
-        })
-        .eq('id', item.id)
+      const errMsg = e instanceof Error ? e.message.replaceAll(botToken, '[redacted]') : 'network error'
+      await retryDelivery(item, `Delivery: ${errMsg.substring(0, 200)}`)
 
       console.error('process-notification-queue: network error:', errMsg)
       results.failed++

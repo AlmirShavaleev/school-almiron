@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { StaffWorkPlans } from '../StaffWorkPlans'
 import { MyWorkPlansPage } from '../StudentWorkPlan'
+import { WorkPlanEditor } from '../WorkPlanEditor'
 
 const rpc = vi.hoisted(() => vi.fn())
 const roster = vi.hoisted(() => ({ groups: [] as unknown[] }))
@@ -21,6 +22,48 @@ const empty = { data: { today: '2026-11-27', plans: [], total_plans: 0 }, error:
 beforeEach(() => {
   rpc.mockReset()
   roster.groups = []
+})
+
+it('предлагает уведомления по умолчанию и сохраняет настройку в черновике', async () => {
+  rpc.mockImplementation(async name => ({
+    data: name === 'student_work_plan_save' ? { id: 'saved', revision: 1 } : { courses: [], topics: [] },
+    error: null,
+  }))
+  const onSaved = vi.fn()
+  render(<MemoryRouter><WorkPlanEditor studentId="student-1" today="2026-12-07" onSaved={onSaved} onCancel={vi.fn()} /></MemoryRouter>)
+  expect(screen.getByRole('checkbox', { name: /Уведомлять о плане/ })).toBeChecked()
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить черновик' }))
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith('saved', 'draft'))
+  expect(rpc).toHaveBeenCalledWith('student_work_plan_save', expect.objectContaining({
+    p_plan: expect.objectContaining({ status: 'draft', notify: true }),
+  }))
+})
+
+it('по умолчанию уведомляет при массовой публикации и повторно использует ключ назначения', async () => {
+  const plan = {
+    id: 'source', student_id: 'student-1', student_name: 'Тестовый ученик',
+    title: 'План', starts_on: '2026-12-07', ends_on: '2026-12-13', course_titles: ['Физика'],
+    status: 'draft', revision: 1, items: [], total: 0, done: 0,
+  }
+  rpc.mockImplementation(async name => ({
+    data: name === 'student_work_plan_copy_targets' ? { groups: [], students: [] }
+      : name === 'student_work_plan_copy' ? { created: ['copy'], failed: [] }
+      : { today: '2026-12-07', plans: [plan] },
+    error: null,
+  }))
+  render(<MemoryRouter><StaffWorkPlans studentId={null} routePlanId="source" /></MemoryRouter>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Копировать или назначить' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Опубликовать копии' }))
+  expect(screen.getByRole('checkbox', { name: /Уведомить учеников/ })).toBeChecked()
+  const publish = screen.getByRole('button', { name: 'Назначить план' })
+  fireEvent.click(publish)
+  await screen.findByRole('link', { name: 'Открыть копию 1' })
+  fireEvent.click(publish)
+  const calls = rpc.mock.calls.filter(([name]) => name === 'student_work_plan_copy').map(([, body]) => body)
+  expect(calls).toHaveLength(2)
+  expect(calls[0]).toMatchObject({ p_publish: true, p_notify: true })
+  expect(calls[1]).toEqual(calls[0])
+  await screen.findByRole('link', { name: 'Открыть копию 1' })
 })
 
 describe('Планы работы без подключённой миграции', () => {
