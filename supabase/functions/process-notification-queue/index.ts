@@ -14,6 +14,7 @@ import {
   isTelegramPreferenceEnabled,
 } from '../_shared/variant-telegram.ts'
 import { buildHomeworkDigestTelegramMessage } from '../_shared/homework-digest.ts'
+import { assignmentDeadline, buildHomeworkAssignmentTelegramMessage } from '../_shared/homework-assignment.ts'
 import {
   REMINDER_KINDS,
   STUDENT_REMINDER_EVENT,
@@ -38,8 +39,65 @@ interface QueueItem {
   id:                string
   profile_id:        string
   event_type:        string
+  entity_type?:      string | null
+  entity_id?:        string | null
   payload:           Record<string, unknown>
   attempts:          number
+}
+
+type QueueClient = ReturnType<typeof createClient>
+type TopicDetails = { kind: string; title: string }
+type WorkWindow = { opens_at: string | null; closes_at: string | null }
+
+function assignmentTopicRecord(topics: TopicDetails | TopicDetails[] | null) {
+  return Array.isArray(topics) ? topics[0] : topics
+}
+
+async function refreshHomeworkAssignment(client: QueueClient, item: QueueItem) {
+  // The parent, group window and recipient's override are read in one snapshot.
+  // The left embed retains assignments whose recipient has no personal window.
+  const { data, error } = await client.from('topic_homework').select(
+    'is_published, due_at, opens_at, closes_at, topics!inner(kind,title), personal:topic_homework_personal_windows(opens_at,closes_at,students!inner(profile_id))',
+  ).eq('id', item.entity_id).eq('personal.students.profile_id', item.profile_id).maybeSingle()
+  if (error) throw new Error('Work assignment details lookup failed')
+  const work = data as (WorkWindow & {
+    is_published: boolean; due_at: string | null; topics: TopicDetails | TopicDetails[] | null; personal: WorkWindow[]
+  }) | null
+  if (!work?.is_published) return null
+  const topic = assignmentTopicRecord(work.topics)
+  if (!topic) return null
+  const window = topic.kind === 'control' || topic.kind === 'check' ? work.personal?.[0] ?? work : null
+  return {
+    ...item.payload, work_kind: topic.kind, topic_title: topic.title, due_date: work.due_at,
+    opens_at: window?.opens_at ?? null, deadline_at: window?.closes_at ?? null,
+  }
+}
+
+const topicUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function digestTopicId(item: Record<string, unknown>): string | null {
+  if (typeof item.topic_id === 'string' && topicUuid.test(item.topic_id)) return item.topic_id
+  // Older digests have only the canonical topic link.
+  const linked = typeof item.link === 'string' ? /^\/my-course\/[^/]+\/topic\/([^/?#]+)(?:[?#]|$)/.exec(item.link)?.[1] : null
+  return linked && topicUuid.test(linked) ? linked : null
+}
+
+async function refreshHomeworkDigest(client: QueueClient, payload: Record<string, unknown>) {
+  if (!Array.isArray(payload.items)) return payload
+  const entries = payload.items
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+    .map(item => ({ item, topicId: digestTopicId(item) }))
+  const ids = [...new Set(entries.flatMap(({ topicId }) => topicId ? [topicId] : []))]
+  const deadlines = new Map<string, string | null>()
+  for (let offset = 0; offset < ids.length; offset += 100) {
+    const { data, error } = await client.from('topic_homework').select('topic_id,due_at,topics!inner(kind)')
+      .eq('is_published', true).eq('topics.kind', 'lesson').in('topic_id', ids.slice(offset, offset + 100))
+    if (error) throw new Error('Homework digest deadlines lookup failed')
+    for (const work of data ?? []) deadlines.set(work.topic_id, work.due_at)
+  }
+  const items = entries.flatMap(({ item, topicId }) => !topicId ? [item]
+    : deadlines.has(topicId) ? [{ ...item, due_date: deadlines.get(topicId) }] : [])
+  return items.length ? { ...payload, count: items.length, items } : null
 }
 
 /**
@@ -109,7 +167,7 @@ function buildMessage(item: QueueItem, appUrl: string) {
     if (raw && !markup) {
       console.warn(
         `process-notification-queue: кнопка не собрана (event=${item.event_type}). ` +
-        `APP_URL пуст, localhost или не абсолютный — сообщение уйдёт без ссылки.`,
+        'Проверьте ссылку и публичный адрес APP_URL.',
       )
     }
     return markup
@@ -122,19 +180,13 @@ function buildMessage(item: QueueItem, appUrl: string) {
     // глагол действия, даты по-русски.
 
     case 'new_homework':
-      return {
-        text: (
-        `📚 <b>Новое домашнее задание</b>\n\n` +
-        `${headline(esc(p.course_title), esc(p.title))}\n` +
-        // due_date приходит датой без времени (ISO) либо null
-        (p.due_date ? `Сдать до ${esc(formatDay(p.due_date))}` : 'Без дедлайна')
-        ),
-        // p.link — новый контур (страница темы); entity_id — легаси-фолбэк
-        replyMarkup: button(
-          p.link ?? (p.entity_id ? `/homeworks/${String(p.entity_id)}` : null),
-          'Открыть задание',
-        ),
+    case 'work_assigned': {
+      const message = buildHomeworkAssignmentTelegramMessage(p, appUrl)
+      if (p.link && !message.replyMarkup) {
+        console.warn(`process-notification-queue: кнопка не собрана (event=${item.event_type}). Проверьте ссылку и APP_URL.`)
       }
+      return message
+    }
 
     // §243. Сводка новых ДЗ: одна карточка на ученика вместо поштучных
     // `new_homework` (ставит topic_homework_digest_flush по крону). Одно ДЗ —
@@ -298,12 +350,14 @@ function buildMessage(item: QueueItem, appUrl: string) {
 
     // «Сборник», а не «домашнее задание»: заголовок слово в слово совпадал с
     // new_homework, и в списке чатов два разных события выглядели одинаково.
-    case 'collection_assigned':
+    case 'collection_assigned': {
+      const deadline = assignmentDeadline({ deadline_at: p.due_at, due_date: p.due_at })
       return {
         text: `📚 <b>Новый сборник задач</b>\n\n«${esc(p.title ?? 'Без названия')}»` +
-          (p.due_at ? `\nСдать до ${esc(formatWhen(p.due_at))}` : '\nБез дедлайна'),
+          (deadline ? `\nСдать до ${esc(deadline)}` : ''),
         replyMarkup: button(p.link, 'Открыть сборник'),
       }
+    }
 
     case 'collection_submitted':
     case 'collection_resubmitted':
@@ -407,11 +461,35 @@ function buildMessage(item: QueueItem, appUrl: string) {
     case 'student_reminder':
       return buildStudentReminderTelegramMessage(p, appUrl)
 
-    case 'student_work_plan':
+    case 'student_work_plan': {
+      const published = p.kind === 'published'
+      const replyMarkup = button(p.link, published ? 'Перейти к плану' : 'Открыть план')
+      if (published && p.starts_on && p.ends_on && p.due_on) {
+        const start = String(p.starts_on)
+        const end = String(p.ends_on)
+        const period = start === end ? formatDay(end)
+          : start.slice(0, 7) === end.slice(0, 7) ? `${Number(start.slice(8, 10))}–${formatDay(end)}`
+          : `${formatDay(start)} — ${formatDay(end)}`
+        const quantity = typeof p.task_count === 'number'
+          ? `📝 ${p.has_unquantified_homework ? 'Онлайн-задач' : 'Количество задач'}: ${p.task_count}`
+          : `📝 Пунктов плана: ${esc(p.item_count)}`
+        return {
+          text: [
+            `📚 <b>${esc(p.title ?? 'Тебе назначен новый план работы!')}</b>\n`,
+            p.course_titles ? `📖 Курс: ${esc(p.course_titles)}` : '',
+            `🎯 План: ${esc(p.plan_title ?? p.message)}`,
+            `📅 Период: ${esc(period)}`,
+            quantity,
+            `⏳ Срок выполнения: ${esc(formatDay(p.due_on))}`,
+          ].filter(Boolean).join('\n'),
+          replyMarkup,
+        }
+      }
       return {
         text: `<b>${esc(p.title ?? 'План работы')}</b>\n${esc(p.message ?? '')}`,
-        replyMarkup: button(p.link, 'Открыть план'),
+        replyMarkup,
       }
+    }
 
     default:
       return {
@@ -462,15 +540,31 @@ Deno.serve(async (req: Request) => {
 
   const results = { sent: 0, failed: 0, skipped: 0 }
 
+  async function retryDelivery(item: QueueItem, reason: string, retryAfter?: unknown) {
+    const attempts = item.attempts + 1
+    const final = attempts >= MAX_RETRY
+    const wait = typeof retryAfter === 'number' && Number.isSafeInteger(retryAfter) && retryAfter > 0
+      ? retryAfter : item.event_type === 'student_work_plan' ? 60 * attempts : null
+    const { error } = await supabase.from('notification_queue').update({
+      status: final ? 'failed' : 'pending',
+      attempts,
+      processing_at: null,
+      last_error: reason,
+      ...(!final && wait != null ? { scheduled_for: new Date(Date.now() + wait * 1_000).toISOString() } : {}),
+    }).eq('id', item.id)
+    if (error) console.error('process-notification-queue: retry status could not be saved:', error.message)
+  }
+
   for (const item of (items ?? []) as QueueItem[]) {
     try {
       // Проверяем активное Telegram-подключение
-      const { data: conn } = await supabase
+      const { data: conn, error: connectionError } = await supabase
         .from('telegram_connections')
         .select('telegram_chat_id, is_enabled')
         .eq('profile_id', item.profile_id)
         .is('disconnected_at', null)
         .maybeSingle()
+      if (connectionError) throw new Error('Telegram connection lookup failed')
 
       if (!conn?.is_enabled || !conn.telegram_chat_id) {
         await supabase
@@ -488,18 +582,20 @@ Deno.serve(async (req: Request) => {
       const prefCols = 'telegram, homework, lesson, checked, lesson_changed, telegram_variant_assignments, overdue' +
         (isReminder ? ', ' + REMINDER_KINDS.map(k => k.prefColumn).join(', ') : '') +
         (isWorkPlan ? ', remind_hw_due_tomorrow' : '')
-      const { data: prefs } = await supabase
+      const { data: prefs, error: prefsError } = await supabase
         .from('notification_prefs')
         .select(prefCols)
         .eq('user_id', item.profile_id)
         .maybeSingle()
+      if (prefsError) throw new Error('Telegram preferences lookup failed')
 
       // Напоминание ученика гасится, если ученик выключил вид, если очередь
       // взяла его в тишину (22:00–08:00 МСК) или слишком поздно (проверочная
       // уже началась, окно уже закрылось).
       const now = new Date()
       const planKind = item.payload?.kind
-      const channelEnabled = isTelegramPreferenceEnabled(item.event_type, isWorkPlan && !prefs ? { telegram: true } : prefs)
+      const channelEnabled = isTelegramPreferenceEnabled(item.event_type, isWorkPlan
+        ? { ...prefs, telegram: prefs?.telegram ?? true } : prefs)
       const prefEnabled = channelEnabled &&
         (!isWorkPlan || ['published', 'updated', 'deadline', 'completed'].includes(planKind) &&
           (planKind !== 'deadline' || prefs?.remind_hw_due_tomorrow !== false)) &&
@@ -524,8 +620,24 @@ Deno.serve(async (req: Request) => {
         continue
       }
 
-      // Отправляем в Telegram
+      // Read again on each delivery attempt, after preferences and quiet hours.
+      const isTopicAssignment = (item.event_type === 'new_homework' || item.event_type === 'work_assigned')
+        && item.entity_type === 'topic_homework' && item.entity_id
+      const payload = isTopicAssignment ? await refreshHomeworkAssignment(supabase, item)
+        : item.event_type === 'new_homework_digest' ? await refreshHomeworkDigest(supabase, item.payload)
+        : item.payload
+      if (!payload) {
+        await supabase.from('notification_queue').update({ status: 'cancelled', processing_at: null }).eq('id', item.id)
+        results.skipped++
+        continue
+      }
+      item.payload = payload
       const message = buildMessage(item, appUrl)
+      if (isWorkPlan && planKind === 'published' && !message.replyMarkup) {
+        await retryDelivery(item, 'Could not build the work plan link')
+        results.failed++
+        continue
+      }
       const tgRes = await fetch(`${TG_API}/bot${botToken}/sendMessage`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -543,14 +655,17 @@ Deno.serve(async (req: Request) => {
         if (item.event_type === 'support_request') {
           await sendSupportAttachments(supabase, botToken, String(conn.telegram_chat_id), item.payload)
         }
-        await supabase
+        const { error: sendStatusError } = await supabase
           .from('notification_queue')
           .update({
             status:   'sent',
             sent_at:  new Date().toISOString(),
             attempts: item.attempts + 1,
+            processing_at: null,
+            last_error: null,
           })
           .eq('id', item.id)
+        if (sendStatusError) console.error('process-notification-queue: sent status could not be saved:', sendStatusError.message)
         results.sent++
         continue
       }
@@ -607,35 +722,13 @@ Deno.serve(async (req: Request) => {
       }
 
       // Временная ошибка (429, 5xx, network) — retry если < MAX_RETRY
-      const isFinal = newAttempts >= MAX_RETRY
-      await supabase
-        .from('notification_queue')
-        .update({
-          status:       isFinal ? 'failed' : 'pending',
-          attempts:     newAttempts,
-          last_error:   errInfo.safeMessage,
-          // Для 429 откладываем на retry_after секунд если доступно
-          ...(tgRes.status === 429 && tgBody.parameters?.retry_after
-            ? { scheduled_for: new Date(Date.now() + (tgBody.parameters.retry_after as number) * 1000).toISOString() }
-            : {}),
-        })
-        .eq('id', item.id)
+      await retryDelivery(item, errInfo.safeMessage, tgRes.status === 429 ? tgBody.parameters?.retry_after : undefined)
       results.failed++
 
     } catch (e) {
       // Сетевой сбой / timeout — временная ошибка
-      const errMsg      = e instanceof Error ? e.message : 'network error'
-      const newAttempts = item.attempts + 1
-      const isFinal     = newAttempts >= MAX_RETRY
-
-      await supabase
-        .from('notification_queue')
-        .update({
-          status:     isFinal ? 'failed' : 'pending',
-          attempts:   newAttempts,
-          last_error: `Network: ${errMsg.substring(0, 200)}`,
-        })
-        .eq('id', item.id)
+      const errMsg = e instanceof Error ? e.message.replaceAll(botToken, '[redacted]') : 'network error'
+      await retryDelivery(item, `Delivery: ${errMsg.substring(0, 200)}`)
 
       console.error('process-notification-queue: network error:', errMsg)
       results.failed++

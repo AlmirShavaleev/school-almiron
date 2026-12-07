@@ -3,6 +3,7 @@ import { Sidebar } from './Sidebar'
 import { StudentAvatarMenu, StudentNav } from '@/components/student/nav/StudentNav'
 import { StudentBell } from '@/components/student/nav/StudentBell'
 import { studentPageTitle } from '@/lib/studentNav'
+import { workPlanLoginPath } from '@/lib/studentWorkPlan'
 // import { NotificationBell } from './NotificationBell' // скрыто на время MVP
 import { ImpersonationBanner } from '@/components/demo/ImpersonationBanner'
 import { SupportWidget } from '@/components/shared/SupportWidget'
@@ -113,8 +114,11 @@ export function DashboardLayout() {
   }, [])
 
   useEffect(() => {
-    if (!loading && !profile) navigate('/login')
-  }, [profile, loading, navigate])
+    if (!loading && !profile) {
+      const workPlan = workPlanLoginPath(location.pathname)
+      navigate('/login', workPlan ? { replace: true, state: { workPlan } } : undefined)
+    }
+  }, [profile, loading, navigate, location.pathname])
 
   // If profile already loaded from cache — render immediately, don't block on loading.
   // Ждём с пределом по времени: профиль может не приехать вовсе, и тогда

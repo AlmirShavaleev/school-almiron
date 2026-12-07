@@ -8,7 +8,7 @@ import { format, subDays, startOfDay } from 'date-fns'
 import { ru } from 'date-fns/locale'
 
 type QueueStatus  = 'pending' | 'processing' | 'sent' | 'failed' | 'cancelled' | 'all'
-type EventFilter  = 'all' | 'new_homework' | 'lesson_reminder' | 'homework_reviewed' | 'lesson_rescheduled' | 'lesson_cancelled' | 'variant_assigned' | 'variant_deadline_changed'
+type EventFilter  = 'all' | 'new_homework' | 'work_assigned' | 'lesson_reminder' | 'homework_reviewed' | 'lesson_rescheduled' | 'lesson_cancelled' | 'variant_assigned' | 'variant_deadline_changed'
 type PeriodFilter = '1d' | '7d' | '30d' | 'all'
 
 interface JournalRow {
@@ -45,6 +45,7 @@ const STATUS_LABELS: Record<string, { label: string; cls: string }> = {
 
 const EVENT_LABELS: Record<string, string> = {
   new_homework:       'Новое ДЗ',
+  work_assigned:      'Назначение работы',
   lesson_reminder:    'Напоминание',
   lesson_rescheduled: 'Перенос',
   lesson_cancelled:   'Отмена занятия',
@@ -64,6 +65,7 @@ const STATUS_FILTERS: { key: QueueStatus; label: string }[] = [
 const EVENT_FILTERS: { key: EventFilter; label: string }[] = [
   { key: 'all',                label: 'Все'        },
   { key: 'new_homework',       label: 'Новое ДЗ'   },
+  { key: 'work_assigned',      label: 'Назначение работы' },
   { key: 'lesson_reminder',    label: 'Напоминания'},
   { key: 'homework_reviewed',  label: 'Проверка ДЗ'},
   { key: 'lesson_rescheduled', label: 'Перенос'    },

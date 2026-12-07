@@ -457,7 +457,7 @@ function WorkPlanCopy({ plan }: { plan: WorkPlan }) {
   const [group, setGroup] = useState('')
   const [search, setSearch] = useState('')
   const [publish, setPublish] = useState(false)
-  const [notify, setNotify] = useState(false)
+  const [notify, setNotify] = useState(true)
   const [pending, setPending] = useState(false)
   const [result, setResult] = useState<CopyResult | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -468,7 +468,7 @@ function WorkPlanCopy({ plan }: { plan: WorkPlan }) {
     const body = {
       p_plan_id: plan.id, p_starts_on: day, p_template: template,
       p_student_ids: template ? [] : targets, p_group_id: template ? null : group || null,
-      p_publish: publish && !template, p_notify: publish && notify && !template,
+      p_publish: publish && !template, p_notify: notify && !template,
     }
     const signature = JSON.stringify(body)
     const id = request?.signature === signature ? request.id : crypto.randomUUID()
@@ -478,7 +478,7 @@ function WorkPlanCopy({ plan }: { plan: WorkPlan }) {
     setResult(null)
     const { data, error: failure } = await safeRpc('student_work_plan_copy', { ...body, p_request_id: id })
     if (failure) setError(failure.message)
-    else { setResult(data as CopyResult); setRequest(null) }
+    else setResult(data as CopyResult)
     setPending(false)
   }
   const people = options.data?.students.filter(p => !search || p.name.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru'))) ?? []
@@ -506,7 +506,7 @@ function WorkPlanCopy({ plan }: { plan: WorkPlan }) {
       </div>}
       <div className="flex flex-wrap gap-x-4">
         <label className="flex min-h-10 items-center gap-2 text-sm"><input type="checkbox" checked={publish} onChange={e => setPublish(e.target.checked)} /> Опубликовать копии</label>
-        {publish && <label className="flex min-h-10 items-center gap-2 text-sm"><input type="checkbox" checked={notify} onChange={e => setNotify(e.target.checked)} /> Уведомить учеников</label>}
+        {publish && <label className="flex min-h-10 items-center gap-2 text-sm"><input type="checkbox" checked={notify} onChange={e => setNotify(e.target.checked)} /> Уведомить учеников в кабинете и Telegram</label>}
       </div>
       <div className="flex flex-wrap gap-2">
         <Button onClick={() => void copy(false)} loading={pending} disabled={!day || !targets.length && !group}>{publish ? 'Назначить план' : 'Создать черновики'}</Button>

@@ -15,8 +15,7 @@ import type { NotifyTarget } from '@/hooks/useTopicHomework'
  * `telegram_connections` не пускают преподавателя к чужим строкам; ни chat_id,
  * ни имени в телеграме сюда не приезжает и приезжать не должно.
  *
- * Карточка в Telegram — прежняя `new_homework`: событие и текст не менялись,
- * иначе понадобилось бы согласование с чатом уведомлений.
+ * Тип карточки определяет сервер по теме. Компонент передаёт только получателей.
  */
 export function TopicHomeworkNotify({
   loadTargets,

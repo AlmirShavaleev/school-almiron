@@ -62,7 +62,7 @@ function item(topicId = scenario[0][0] as string, patch: Partial<PlanItemInput> 
   }
 }
 
-function save(p: PlanInput, items: PlanItemInput[], revision: number | null = null, request = randomUUID()) {
+function save(p: Omit<PlanInput, 'notify'> & { notify?: boolean }, items: PlanItemInput[], revision: number | null = null, request = randomUUID()) {
   return scalar<{ id: string; revision: number }>('select student_work_plan_save($1::jsonb,$2::jsonb,$3,$4) as value',
     [JSON.stringify(p), JSON.stringify(items), request, revision])
 }
@@ -146,6 +146,7 @@ beforeAll(async () => {
   const noticesMigration = readdirSync(MIGRATIONS).find(file => file.endsWith('_student_work_plan_notices.sql'))
   if (!noticesMigration) throw new Error('Не найдена миграция уведомлений планов')
   await db.exec(readFileSync(path.join(MIGRATIONS, noticesMigration), 'utf8'))
+  await db.exec(readFileSync(path.join(MIGRATIONS, '_pending/student_work_plan_publication_notifications.sql'), 'utf8'))
 
   for (const [id, name, role] of [[teacher,'Преподаватель','teacher'],[otherTeacher,'Другой преподаватель','teacher'],
     [pupil,'Тестовый ученик','student'],[classmate,'Одноклассник','student'],[outsider,'Чужой ученик','student']]) {
@@ -177,6 +178,125 @@ beforeAll(async () => {
 afterAll(async () => { await db?.close() })
 
 describe('Персональный план в PostgreSQL', () => {
+  it('публикует индивидуальный план с двумя уведомлениями по умолчанию и оставляет отдельно период и дедлайн', async () => {
+    const published = { ...plan({ status: 'published', title: '№1 — Планиметрия' }), notify: undefined }
+    await as(teacher)
+    await save(published, [
+      item(scenario[0][0], { target_tasks: 12 }),
+      item(scenario[1][0], { target_tasks: 10, due_on: '2026-12-06' }),
+    ])
+    await as(null, 'postgres')
+    const link = '/my-work-plan/' + published.id
+    const key = `work-plan:${published.id}:published`
+    expect((await db.query('select user_id,title,link,message from notifications where dedup_key=$1', [key])).rows)
+      .toEqual([{ user_id: pupil, title: 'Тебе назначен новый план работы!', link, message: expect.stringContaining('Срок до 06.12.2026') }])
+    expect((await db.query('select profile_id,payload from notification_queue where deduplication_key=$1', [key])).rows)
+      .toEqual([{ profile_id: pupil, payload: expect.objectContaining({
+        kind: 'published', plan_title: '№1 — Планиметрия', link, course_titles: 'ЕГЭ. Математика 1 часть — 11А',
+        starts_on: '2026-11-27', ends_on: '2026-12-03', due_on: '2026-12-06', task_count: 22,
+      }) }])
+    await as(pupil)
+    await expect(scalar('select _work_plan_notice_content($1) as value', [published.id])).rejects.toThrow(/permission denied/)
+  })
+
+  it('не уведомляет о черновике, повторном запросе и сохранении без изменений', async () => {
+    const draft = plan({ notify: true })
+    const tasks = [item(scenario[2][0])]
+    const countNotices = () => scalar('select count(*)::int as value from notifications where dedup_key like $1', [`work-plan:${draft.id}:%`])
+    const countQueue = () => scalar('select count(*)::int as value from notification_queue where entity_id=$1', [draft.id])
+    await as(teacher)
+    await save(draft, tasks)
+    await as(null, 'postgres')
+    expect(await countNotices()).toBe(0)
+    expect(await countQueue()).toBe(0)
+    const published = { ...draft, notify: undefined, status: 'published' as const }
+    const request = randomUUID()
+    await as(teacher)
+    const released = await save(published, tasks, 1, request)
+    expect(await save(published, tasks, 1, request)).toEqual(released)
+    await save(published, tasks, 2)
+    await as(null, 'postgres')
+    expect(await countNotices()).toBe(1)
+    expect(await countQueue()).toBe(1)
+    await as(teacher)
+    await save(published, [{ ...tasks[0], target_tasks: 2 }], 3)
+    await as(null, 'postgres')
+    expect(await countNotices()).toBe(2)
+    expect((await db.query("select payload->>'kind' kind from notification_queue where entity_id=$1 order by 1", [draft.id])).rows)
+      .toEqual([{ kind: 'published' }, { kind: 'updated' }])
+  })
+
+  it('назначает по одному плану каждому ученику из группы и списка, даже при повторе запроса', async () => {
+    await as(null, 'postgres')
+    await db.query('insert into telegram_connections(profile_id,telegram_chat_id) values ($1,44)', [classmate])
+    const source = plan()
+    try {
+      await as(teacher)
+      await save(source, [item()])
+      const drafts = await scalar<{ created: string[] }>(
+        'select student_work_plan_copy($1,$2,$3,$4,$5) as value',
+        [source.id, '2026-12-07', randomUUID(), [], ids.group],
+      )
+      await as(null, 'postgres')
+      expect(await scalar("select count(*)::int as value from student_work_plans where id=any($1) and status='draft' and notify", [drafts.created]))
+        .toBe(2)
+      expect(await scalar('select count(*)::int as value from notification_queue where entity_id=any($1)', [drafts.created])).toBe(0)
+      await as(teacher)
+      const sql = 'select student_work_plan_copy($1,$2,$3,$4,$5,false,true) as value'
+      const args = [source.id, '2026-12-07', randomUUID(), [ids.pupil, ids.classmate], ids.group]
+      const result = await scalar<{ created: string[]; failed: unknown[] }>(sql, args)
+      expect(result.created).toHaveLength(2)
+      expect(result.failed).toEqual([])
+      expect(await scalar(sql, args)).toEqual(result)
+      await as(null, 'postgres')
+      const { rows } = await db.query<{ profile_id: string; user_id: string; link: string; telegram_link: string }>(
+        `select s.profile_id, n.user_id, n.link, q.payload->>'link' as telegram_link
+        from student_work_plans p join students s on s.id=p.student_id
+        join notifications n on n.dedup_key='work-plan:' || p.id || ':published'
+        join notification_queue q on q.entity_id=p.id and q.profile_id=s.profile_id
+        where p.id=any($1::uuid[])`, [result.created],
+      )
+      expect(rows.map(row => row.profile_id).sort()).toEqual([pupil, classmate].sort())
+      expect(new Set(rows.map(row => row.link))).toEqual(new Set(result.created.map(id => '/my-work-plan/' + id)))
+      for (const row of rows) {
+        expect(row.user_id).toBe(row.profile_id)
+        expect(row.telegram_link).toBe(row.link)
+      }
+    } finally {
+      await as(null, 'postgres')
+      await db.query('delete from telegram_connections where profile_id=$1', [classmate])
+    }
+  })
+
+  it('сохраняет уведомление в кабинете без Telegram и соблюдает выключатели', async () => {
+    const disconnected = { ...plan({ student_id: ids.classmate, status: 'published' }), notify: undefined }
+    const muted = { ...plan({ status: 'published' }), notify: undefined }
+    const homeworkMuted = { ...plan({ status: 'published' }), notify: undefined }
+    const optedOut = plan({ status: 'published', notify: false })
+    await as(teacher)
+    await save(disconnected, [item()])
+    await save(optedOut, [item()])
+    await as(null, 'postgres')
+    await db.query('insert into notification_prefs(user_id,telegram) values ($1,false)', [pupil])
+    try {
+      await as(teacher)
+      await save(muted, [item()])
+      await as(null, 'postgres')
+      await db.query('update notification_prefs set homework=false, telegram=true where user_id=$1', [pupil])
+      await as(teacher)
+      await save(homeworkMuted, [item()])
+      await as(null, 'postgres')
+      const keys = [disconnected, muted, homeworkMuted, optedOut].map(p => `work-plan:${p.id}:published`)
+      expect((await db.query('select user_id from notifications where dedup_key=any($1)', [keys])).rows)
+        .toEqual(expect.arrayContaining([{ user_id: classmate }, { user_id: pupil }]))
+      expect(await scalar('select count(*)::int as value from notifications where dedup_key=any($1)', [keys])).toBe(2)
+      expect(await scalar('select count(*)::int as value from notification_queue where deduplication_key=any($1)', [keys])).toBe(0)
+    } finally {
+      await as(null, 'postgres')
+      await db.query('delete from notification_prefs where user_id=$1', [pupil])
+    }
+  })
+
   it('сохраняет пример на 7 дней, допускает правку, публикует ровно одно событие и не раскрывает черновик', async () => {
     const draft = plan({ notify: true })
     const items = scenario.map(([id, , , count, day]) => item(id, { scheduled_on: day, due_on: day, target_tasks: count }))
