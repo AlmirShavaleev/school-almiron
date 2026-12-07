@@ -9,11 +9,11 @@ import {
   buildVariantDeadlineTelegramMessage,
   classifyTelegramError,
   escapeHtml,
-  formatDay,
   formatWhen,
   isTelegramPreferenceEnabled,
 } from '../_shared/variant-telegram.ts'
 import { buildHomeworkDigestTelegramMessage } from '../_shared/homework-digest.ts'
+import { assignmentDeadline, buildHomeworkAssignmentTelegramMessage } from '../_shared/homework-assignment.ts'
 import {
   REMINDER_KINDS,
   STUDENT_REMINDER_EVENT,
@@ -38,6 +38,8 @@ interface QueueItem {
   id:                string
   profile_id:        string
   event_type:        string
+  entity_type?:      string | null
+  entity_id?:        string | null
   payload:           Record<string, unknown>
   attempts:          number
 }
@@ -122,19 +124,13 @@ function buildMessage(item: QueueItem, appUrl: string) {
     // глагол действия, даты по-русски.
 
     case 'new_homework':
-      return {
-        text: (
-        `📚 <b>Новое домашнее задание</b>\n\n` +
-        `${headline(esc(p.course_title), esc(p.title))}\n` +
-        // due_date приходит датой без времени (ISO) либо null
-        (p.due_date ? `Сдать до ${esc(formatDay(p.due_date))}` : 'Без дедлайна')
-        ),
-        // p.link — новый контур (страница темы); entity_id — легаси-фолбэк
-        replyMarkup: button(
-          p.link ?? (p.entity_id ? `/homeworks/${String(p.entity_id)}` : null),
-          'Открыть задание',
-        ),
+    case 'work_assigned': {
+      const message = buildHomeworkAssignmentTelegramMessage(p, appUrl)
+      if (p.link && !message.replyMarkup) {
+        console.warn(`process-notification-queue: кнопка не собрана (event=${item.event_type}). Проверьте ссылку и APP_URL.`)
       }
+      return message
+    }
 
     // §243. Сводка новых ДЗ: одна карточка на ученика вместо поштучных
     // `new_homework` (ставит topic_homework_digest_flush по крону). Одно ДЗ —
@@ -298,12 +294,14 @@ function buildMessage(item: QueueItem, appUrl: string) {
 
     // «Сборник», а не «домашнее задание»: заголовок слово в слово совпадал с
     // new_homework, и в списке чатов два разных события выглядели одинаково.
-    case 'collection_assigned':
+    case 'collection_assigned': {
+      const deadline = assignmentDeadline({ deadline_at: p.due_at, due_date: p.due_at })
       return {
         text: `📚 <b>Новый сборник задач</b>\n\n«${esc(p.title ?? 'Без названия')}»` +
-          (p.due_at ? `\nСдать до ${esc(formatWhen(p.due_at))}` : '\nБез дедлайна'),
+          (deadline ? `\nСдать до ${esc(deadline)}` : ''),
         replyMarkup: button(p.link, 'Открыть сборник'),
       }
+    }
 
     case 'collection_submitted':
     case 'collection_resubmitted':
@@ -525,6 +523,28 @@ Deno.serve(async (req: Request) => {
       }
 
       // Отправляем в Telegram
+      // Rows already queued by the old manual RPC lack the work type. Read it
+      // only for those rows. Finished messages and the outbox payload stay as-is.
+      if (item.event_type === 'new_homework' && item.entity_type === 'topic_homework'
+        && item.entity_id && item.payload.work_kind == null) {
+        const { data: work, error: workError } = await supabase.from('topic_homework')
+          .select('due_at, closes_at, topics!inner(kind, title)')
+          .eq('id', item.entity_id).maybeSingle()
+        if (workError) throw new Error('Work assignment details lookup failed')
+        if (work) {
+          const topic = Array.isArray(work.topics) ? work.topics[0] : work.topics
+          let deadline = work.closes_at
+          if (topic?.kind === 'control' || topic?.kind === 'check') {
+            const { data: personal, error: personalError } = await supabase.from('topic_homework_personal_windows')
+              .select('closes_at, students!inner(profile_id)')
+              .eq('homework_id', item.entity_id).eq('students.profile_id', item.profile_id).maybeSingle()
+            if (personalError) throw new Error('Personal work deadline lookup failed')
+            deadline = personal?.closes_at ?? deadline
+          }
+          item.payload = { ...item.payload, work_kind: topic?.kind, topic_title: topic?.title,
+            due_date: work.due_at, deadline_at: deadline }
+        }
+      }
       const message = buildMessage(item, appUrl)
       const tgRes = await fetch(`${TG_API}/bot${botToken}/sendMessage`, {
         method:  'POST',

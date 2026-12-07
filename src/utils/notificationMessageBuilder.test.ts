@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { buildLinkButton, escapeHtml, formatDay, formatWhen } from '../../supabase/functions/_shared/variant-telegram'
+import { assignmentDeadline, buildHomeworkAssignmentTelegramMessage } from '../../supabase/functions/_shared/homework-assignment'
 
 type Message = { text: string; replyMarkup: unknown }
 type Builder = (item: { event_type: string; payload: Record<string, unknown> }, appUrl: string) => Message
@@ -18,6 +19,8 @@ const buildMessage = new Function(
   'buildVariantAssignedTelegramMessage',
   'buildVariantDeadlineTelegramMessage',
   'buildLinkButton',
+  'buildHomeworkAssignmentTelegramMessage',
+  'assignmentDeadline',
   'escapeHtml',
   'formatWhen',
   'formatDay',
@@ -29,6 +32,8 @@ const buildMessage = new Function(
   // отдельно в variantTelegramQueue.test.ts; здесь важно лишь то, что
   // buildMessage их зовёт и возвращает пригодный объект.
   buildLinkButton,
+  buildHomeworkAssignmentTelegramMessage,
+  assignmentDeadline,
   escapeHtml,
   formatWhen,
   formatDay,
@@ -168,7 +173,7 @@ describe('ссылки в карточках', () => {
       payload: { title: 'Тема', course_title: 'Курс', due_date: null },
     }, 'https://school.example')
 
-    expect(result.text).toContain('Без дедлайна')
+    expect(result.text).not.toContain('Без дедлайна')
     expect(result.text).not.toContain('Сдать до')
   })
 

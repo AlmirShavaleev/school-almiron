@@ -9,7 +9,7 @@
  * Форма зависит от числа ДЗ (утверждено владельцем 29.09, макет §243):
  *   1     — ровно карточка `new_homework`, кнопка «Открыть задание»;
  *   2–9   — «Новые домашние задания: N» и список по курсам
- *           «Тема — до <дата> / без дедлайна»;
+ *           «Тема — до <дата>», если дата задана;
  *   10+   — «Открыто N новых домашних заданий», курсы через запятую,
  *           «Список — в курсе».
  * Кнопка при 2+: один курс — «Открыть курс», несколько — «Мои задания»
@@ -18,11 +18,13 @@
  * Модуль чистый: без сети и базы, его гоняет vitest
  * (`src/lib/__tests__/homeworkDigestNotify.test.ts`).
  */
-import { buildLinkButton, escapeHtml, formatDay } from './variant-telegram.ts'
+import { buildLinkButton, escapeHtml } from './variant-telegram.ts'
+import { assignmentDeadline, buildHomeworkAssignmentTelegramMessage } from './homework-assignment.ts'
 
 interface DigestItem {
   course_title: string
   title: string
+  topic_title?: string
   due_date: string | null
   link: string | null
 }
@@ -42,6 +44,7 @@ function readItems(payload: Record<string, unknown>): DigestItem[] {
     .map(x => ({
       course_title: str(x.course_title),
       title: str(x.title),
+      topic_title: str(x.topic_title) || undefined,
       due_date: str(x.due_date) || null,
       link: str(x.link) || null,
     }))
@@ -93,14 +96,7 @@ export function buildHomeworkDigestTelegramMessage(payload: Record<string, unkno
     // Слово в слово карточка `new_homework` (process-notification-queue):
     // одно ДЗ — это то же событие, что и раньше.
     const it = items[0] ?? { course_title: '', title: '', due_date: null, link: null }
-    const headline = [esc(it.course_title), esc(it.title)].filter(Boolean).join(' · ')
-    return {
-      text:
-        `📚 <b>Новое домашнее задание</b>\n\n` +
-        `${headline}\n` +
-        (it.due_date ? `Сдать до ${esc(formatDay(it.due_date))}` : 'Без дедлайна'),
-      replyMarkup: buildLinkButton(it.link ?? (str(payload.link) || null), appUrl, 'Открыть задание'),
-    }
+    return buildHomeworkAssignmentTelegramMessage({ ...it, link: it.link ?? str(payload.link) }, appUrl)
   }
 
   const single = courses.length === 1
@@ -112,9 +108,10 @@ export function buildHomeworkDigestTelegramMessage(payload: Record<string, unkno
     const blocks = courses.map(c =>
       [
         ...(c.course_title ? [`<b>${esc(c.course_title)}</b>`] : []),
-        ...c.items.map(it =>
-          `• ${esc(it.title || 'Домашнее задание')} — ` +
-          (it.due_date ? `до ${esc(formatDay(it.due_date))}` : 'без дедлайна')),
+        ...c.items.map(it => {
+          const deadline = assignmentDeadline({ due_date: it.due_date })
+          return `• ${esc(it.title || 'Домашнее задание')}${deadline ? ` — до ${esc(deadline)}` : ''}`
+        }),
       ].join('\n'))
     return {
       text: `📚 <b>Новые домашние задания: ${n}</b>\n\n` + blocks.join('\n\n'),

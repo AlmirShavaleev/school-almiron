@@ -160,11 +160,14 @@ export function buildVariantAssignedTelegramMessage(
   ]
   if (facts.length > 0) lines.push(facts.map(escapeHtml).join(' · '))
   if (payload.available_from) lines.push(`Откроется ${formatWhen(payload.available_from)}`)
-  lines.push(payload.due_at ? `Сдать до ${formatWhen(payload.due_at)}` : 'Без дедлайна')
+  if (payload.due_at) {
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(payload.due_at)
+    lines.push(`Сдать до ${dateOnly ? formatDay(payload.due_at) : formatWhen(payload.due_at)}`)
+  }
 
   const url = buildAbsoluteUrl(appUrl, payload.link)
   return {
-    text: lines.join('\n'),
+    text: lines.join('\n').trimEnd(),
     replyMarkup: url && payload.button_text
       ? {
           inline_keyboard: [[{ text: payload.button_text, url }]],
@@ -441,6 +444,7 @@ export function isTelegramPreferenceEnabled(
 
   switch (eventType) {
     case 'new_homework':
+    case 'work_assigned':
     // §243. Сводка новых ДЗ — та же галочка «Домашние задания», что у
     // поштучной карточки: это то же событие, собранное в одно сообщение.
     case 'new_homework_digest':

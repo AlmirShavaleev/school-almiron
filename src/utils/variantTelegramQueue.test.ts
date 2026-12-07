@@ -31,13 +31,13 @@ describe('variant telegram queue helpers', () => {
     })
   })
 
-  it('shows no-deadline label when due_at is missing', () => {
+  it('omits the deadline line when due_at is missing', () => {
     const result = buildVariantAssignedTelegramMessage({
       title: 'Вариант',
       due_at: null,
     }, 'https://app.example.com')
 
-    expect(result.text).toContain('Без дедлайна')
+    expect(result.text).toBe('📄 <b>Новый вариант — «Вариант»</b>')
   })
 
   it('shows opening date when available_from is in the future', () => {
