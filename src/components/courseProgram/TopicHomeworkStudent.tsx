@@ -114,8 +114,16 @@ export function TopicHomeworkStudent({
   const preview = usePreviewMode()
   const {
     homework, files, attempts, attemptFiles, reviews, loading, error,
+    submissionRestriction = { loading: false, message: null, error: false },
     startAttempt, uploadAttemptFiles, removeAttemptFile, reorderAttemptFiles, submitAttempt, reload,
   } = useTopicHomework(topicId, { preview, ...(workPlanRepeatItemId ? { workPlanRepeatItemId } : {}) })
+
+  // Для ученика с индивидуальным ограничением скрываем не только кнопку,
+  // но и загрузку файлов. Серверные политики и RPC повторяют этот запрет.
+  const submissionAllowed = allowSubmission
+    && !submissionRestriction.loading
+    && !submissionRestriction.message
+    && !submissionRestriction.error
 
   const coarse = useCoarsePointer()
   const [busy, setBusy] = useState(false)
@@ -180,7 +188,7 @@ export function TopicHomeworkStudent({
 
   const uploadPicked = useCallback(
     async (attemptId: string | null, incoming: File[], { fromPaste = false, photoTaskNumber }: { fromPaste?: boolean; photoTaskNumber?: string } = {}) => {
-      if (!allowSubmission || incoming.length === 0 || photosUploading.current) return
+      if (!submissionAllowed || incoming.length === 0 || photosUploading.current) return
       // Гейт по формату — ДО сжатия и до Storage. Отклонённый файл не
       // «выбран»: он не попадает ни в прогресс, ни в uploadAttemptFiles;
       // остальные из той же пачки идут как обычно.
@@ -209,7 +217,7 @@ export function TopicHomeworkStudent({
         if (!attemptId) reload()
       }
     },
-    [allowSubmission, reload, startAttempt, uploadAttemptFiles],
+    [submissionAllowed, reload, startAttempt, uploadAttemptFiles],
   )
 
   const draftAttempt = attempts.find(a => a.status === 'draft') ?? null
@@ -217,7 +225,7 @@ export function TopicHomeworkStudent({
   const draftHasPhotoTasks = !!draftAttempt?.photo_task_numbers?.length
 
   useEffect(() => {
-    if (!allowSubmission || !draftAttemptId || uploadingFiles || draftHasPhotoTasks) return
+    if (!submissionAllowed || !draftAttemptId || uploadingFiles || draftHasPhotoTasks) return
     function onPaste(e: ClipboardEvent) {
       const target = e.target as HTMLElement | null
       if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) return
@@ -228,7 +236,7 @@ export function TopicHomeworkStudent({
     }
     document.addEventListener('paste', onPaste)
     return () => document.removeEventListener('paste', onPaste)
-  }, [allowSubmission, draftAttemptId, draftHasPhotoTasks, uploadingFiles, uploadPicked])
+  }, [submissionAllowed, draftAttemptId, draftHasPhotoTasks, uploadingFiles, uploadPicked])
 
   if (loading && (!activePhotoNumber || !homework)) {
     return (
@@ -247,7 +255,7 @@ export function TopicHomeworkStudent({
   const draftFiles = active ? attemptFiles.filter(f => f.attempt_id === active.id) : []
   const existingAttempt = active ?? accepted
   const photoNumbers = (existingAttempt ? existingAttempt.photo_task_numbers : homework.photo_task_numbers) ?? []
-  const photoMode = allowSubmission && photoNumbers.length > 0
+  const photoMode = submissionAllowed && photoNumbers.length > 0
   const photoFiles = active ? draftFiles : accepted ? attemptFiles.filter(file => file.attempt_id === accepted.id) : []
   const missingPhotoNumbers = missingHomeworkPhotoNumbers(photoNumbers, photoFiles)
   const missingPhotoCount = missingPhotoNumbers.length
@@ -307,7 +315,7 @@ export function TopicHomeworkStudent({
     ? latestReviewed
     : null
   const pastAttempts = newestFirst.filter(a => a.id !== featured?.id && a.status !== 'draft')
-  const canResubmit = allowSubmission && canStartNewAttempt(attempts) && attempts.length > 0
+  const canResubmit = submissionAllowed && canStartNewAttempt(attempts) && attempts.length > 0
 
   // Определяем состояние шагов
   const submittedOrBetter = attempts.some(a => ['submitted', 'accepted', 'returned_for_revision'].includes(a.status))
@@ -320,7 +328,7 @@ export function TopicHomeworkStudent({
   const urgency = dueUrgency(homework.due_at)
   // §239. У проверенной работы срок живёт в итоге разбора («Пересдать до …»)
   // — второй баннер про тот же срок над ним был бы повтором.
-  const showDeadlineBanner = allowSubmission && urgency.level !== 'none' && (active ? active.status === 'draft' : !featured)
+  const showDeadlineBanner = submissionAllowed && urgency.level !== 'none' && (active ? active.status === 'draft' : !featured)
 
   function pluralizeDays(n: number): string {
     if (n % 10 === 1 && n % 100 !== 11) return 'день'
@@ -477,7 +485,7 @@ export function TopicHomeworkStudent({
             {ATTEMPT_STATUS_LABEL.accepted}
           </span>
         )}
-        {allowSubmission && formatDue(homework.due_at) && (
+        {submissionAllowed && formatDue(homework.due_at) && (
           <span className="ml-auto text-xs text-gray-500">{formatDue(homework.due_at)}</span>
         )}
       </div>
@@ -487,8 +495,23 @@ export function TopicHomeworkStudent({
         <p className="mb-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-gray-700">{homework.instructions}</p>
       )}
 
+      {allowSubmission && (submissionRestriction.message || submissionRestriction.error) && (
+        <div
+          data-testid="hw-manual-submission-notice"
+          role="status"
+          className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <p className="font-semibold">
+            {submissionRestriction.message ? 'Автоматическая сдача ЦДЗ отключена.' : 'Проверка доступности сдачи временно не удалась.'}
+          </p>
+          <p className="mt-1">
+            {submissionRestriction.message || 'Обновите страницу. Если сообщение повторится, обратитесь к преподавателю.'}
+          </p>
+        </div>
+      )}
+
       {/* ── Полоса шагов ── */}
-      <div hidden={!allowSubmission && !submittedOrBetter} data-testid="hw-steps" className={cn('mb-4 items-center gap-0', (allowSubmission || submittedOrBetter) && 'flex')}>
+      <div hidden={!submissionAllowed && !submittedOrBetter} data-testid="hw-steps" className={cn('mb-4 items-center gap-0', (submissionAllowed || submittedOrBetter) && 'flex')}>
         {/* Шаг 1: Выдано */}
         <div className="flex items-center gap-2">
           <div className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-600 text-sm font-semibold text-white border-2 border-emerald-600">✓</div>
@@ -655,7 +678,7 @@ export function TopicHomeworkStudent({
       )}
 
       {/* ── Сборка сдачи (только если есть черновик) ── */}
-      {allowSubmission && !photoMode && active && active.status === 'draft' && (
+      {submissionAllowed && !photoMode && active && active.status === 'draft' && (
         <div className="mt-4">
           {/* Заголовок с числом страниц */}
           <div className="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-3">
@@ -932,7 +955,7 @@ export function TopicHomeworkStudent({
       */}
       {featured && (
         <AttemptFeedback
-          homework={allowSubmission ? homework : { ...homework, due_at: null }}
+          homework={submissionAllowed ? homework : { ...homework, due_at: null }}
           attempt={featured}
           annotations={annotationsByAttempt.get(featured.id) ?? []}
           review={latestReview(reviews, featured.id)}
@@ -944,7 +967,7 @@ export function TopicHomeworkStudent({
             disabled: preview,
             title: preview ? PREVIEW_NOOP_MESSAGE : undefined,
           } : null}
-          resubmitNote={allowSubmission && featured.status === 'returned_for_revision' && active?.status === 'draft'
+          resubmitNote={submissionAllowed && featured.status === 'returned_for_revision' && active?.status === 'draft'
             ? 'Новая попытка уже начата — загрузи исправленные страницы выше и отправь.'
             : null}
           solution={solution?.unlocked && solution.hasSolution && onOpenSolution ? { onOpen: onOpenSolution } : null}
@@ -954,7 +977,7 @@ export function TopicHomeworkStudent({
       )}
 
       {/* ── Начать сдачу ── */}
-      {allowSubmission && !photoMode && !active && !accepted && !(featured && canResubmit) && (
+      {submissionAllowed && !photoMode && !active && !accepted && !(featured && canResubmit) && (
         <div className="mt-4">
           <Button
             data-testid="hw-start-attempt"
