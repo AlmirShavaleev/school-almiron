@@ -91,3 +91,18 @@ jobs:
         run: |
           curl --fail --silent --show-error --head --retry 3 --retry-delay 2 \
             https://test.almiron.ru/
+
+      - name: Check deployed .mjs MIME types
+        working-directory: dist
+        run: |
+          shopt -s globstar nullglob nocasematch
+          modules=(assets/**/*.mjs)
+          (( ${#modules[@]} )) || { echo "::error::No .mjs files in dist/assets"; exit 1; }
+          for file in "${modules[@]}"; do
+            response=$(curl --silent --show-error --retry 3 --max-time 15 --output /dev/null \
+              --write-out '%{http_code} %{content_type}' "https://test.almiron.ru/$file")
+            if [[ ! ${response%%;*} =~ ^200[[:space:]](text|application)/javascript[[:space:]]*$ ]]; then
+              echo "::error::$file returned '$response', expected HTTP 200 with JavaScript MIME type"
+              exit 1
+            fi
+          done
