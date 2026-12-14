@@ -26,9 +26,9 @@ vi.mock('@/hooks/useTopicHomework', () => ({
 }))
 vi.mock('@/hooks/useHomeworkReviewTasks', () => ({ useReviewTasksOfAttempts: () => taskRows }))
 vi.mock('@/hooks/useSignedPdf', () => ({ loadSignedPdf: () => Promise.reject(new Error('нет')) }))
-vi.mock('@/lib/storage', () => ({
-  extractStoragePath: (p: string) => p,
-  getSignedFileUrl: async (_b: string, p: string) => `blob://${p}`,
+vi.mock(import('@/lib/storage'), async original => ({
+  ...await original(),
+  getSignedFileUrl: async (_b: string, p: string | null | undefined) => p ? `blob://${p}` : null,
 }))
 
 function chain(table: string) {

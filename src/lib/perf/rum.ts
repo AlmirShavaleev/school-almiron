@@ -134,8 +134,12 @@ export function routeChanged(pathname: string): void {
   markAlive()
 }
 
-export function noteScreenReady(screen: 'home' | 'course' | 'lesson', startedAt: number): void {
-  record('nav', `ready ${screen}`, now() - startedAt)
+export function noteScreenReady(screen: 'home' | 'course' | 'lesson', startedAt: number, interrupted: boolean): void {
+  if (interrupted) return record('nav', `ready-interrupted ${screen}`, 0)
+  const ms = Math.round(now() - startedAt)
+  // perf_ingest clamps at 600000. Keep that lower bound out of exact timings.
+  if (ms >= 600_000) return record('nav', `ready-overflow ${screen}`, 600_000)
+  record('nav', `ready ${screen}`, ms)
 }
 
 /** Обёртка над fetch клиента Supabase: меряет, ничего не меняет в запросе. */

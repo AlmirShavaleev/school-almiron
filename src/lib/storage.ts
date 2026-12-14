@@ -1,3 +1,4 @@
+import { useAuthStore } from '@/store/authStore'
 import { supabase } from '@/lib/supabase'
 
 /**
@@ -42,6 +43,19 @@ export function extractStoragePath(value: string | null | undefined, bucket: Pri
   // we cannot sign it — return as-is and let the caller decide. Otherwise it is
   // already a bare storage path.
   return v
+}
+
+export class FileAccessDeniedError extends Error {}
+
+/** Only topic_id/file.pdf object keys, never a URL supplied by the address bar. */
+export function isTopicPdfPath(path: string): boolean {
+  return /^[a-z0-9_-]+\/[a-z0-9_.-]+\.pdf$/i.test(path)
+}
+
+// A tab can change accounts without reloading its modules.
+export function topicPdfCacheScope(bucket: string, path: string): string {
+  if ((bucket !== 'topic-homework' && bucket !== 'topic-materials') || !isTopicPdfPath(path)) return ''
+  return '|' + (useAuthStore.getState().user?.id ?? '')
 }
 
 /**
@@ -209,7 +223,8 @@ export async function getSignedFileUrl(
   // If it's some foreign absolute URL we can't sign, return it untouched.
   if (/^https?:\/\//i.test(clean)) return clean
 
-  const key = cacheKey(bucket, clean, expiresIn, downloadName)
+  const scope = expiresIn === SHORT_SIGNED_URL_TTL_S ? topicPdfCacheScope(bucket, clean) : ''
+  const key = cacheKey(bucket, clean, expiresIn, downloadName) + scope
 
   const cached = urlCache.get(key) ?? sessionGet(key)
   if (cached && cached.goodUntilMs > Date.now()) {
@@ -232,6 +247,7 @@ export async function getSignedFileUrl(
     .from(bucket)
     .createSignedUrl(clean, expiresIn, downloadName ? { download: downloadName } : undefined)
     .then(({ data, error }) => {
+      if (error?.status === 403) throw new FileAccessDeniedError('Нет доступа к файлу')
       if (error || !data) throw new Error('Не удалось получить ссылку на файл: ' + (error?.message ?? 'unknown'))
       const entry: CachedUrl = {
         url: data.signedUrl,

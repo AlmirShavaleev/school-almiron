@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { getSignedFileUrl, SHORT_SIGNED_URL_TTL_S, SIGNED_URL_TTL_S, type PrivateBucket } from '@/lib/storage'
+import { FileAccessDeniedError, getSignedFileUrl, topicPdfCacheScope, SHORT_SIGNED_URL_TTL_S, SIGNED_URL_TTL_S, type PrivateBucket } from '@/lib/storage'
 
 /**
  * §229. PDF из приватного бакета — документ pdf.js и число страниц.
@@ -19,7 +19,7 @@ import { getSignedFileUrl, SHORT_SIGNED_URL_TTL_S, SIGNED_URL_TTL_S, type Privat
  */
 
 export type SignedPdfState =
-  | { status: 'idle' | 'loading' | 'failed'; doc: null; pages: 0 }
+  | { status: 'idle' | 'loading' | 'failed'; denied?: boolean; doc: null; pages: 0 }
   | { status: 'ready'; doc: PDFDocumentProxy; pages: number }
 
 const cache = new Map<string, Promise<PDFDocumentProxy>>()
@@ -29,12 +29,13 @@ async function load(bucket: PrivateBucket, path: string, sensitive: boolean): Pr
   const url = await getSignedFileUrl(bucket, path, sensitive ? SHORT_SIGNED_URL_TTL_S : SIGNED_URL_TTL_S)
   if (!url) throw new Error('Нет доступа к файлу')
   const res = await fetch(url)
+  if (res.status === 403) throw new FileAccessDeniedError('Нет доступа к файлу')
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return mod.openPdfDocument(await res.arrayBuffer())
 }
 
 export function loadSignedPdf(bucket: PrivateBucket, path: string, sensitive = false): Promise<PDFDocumentProxy> {
-  const k = `${bucket}/${path}`
+  const k = `${bucket}/${path}` + topicPdfCacheScope(bucket, path)
   let p = cache.get(k)
   if (!p) {
     p = load(bucket, path, sensitive)
@@ -54,7 +55,9 @@ export function useSignedPdf(bucket: PrivateBucket, path: string | null | undefi
     let cancelled = false
     loadSignedPdf(bucket, path, sensitive).then(
       doc => { if (!cancelled) setState({ path, s: { status: 'ready', doc, pages: doc.numPages } }) },
-      () => { if (!cancelled) setState({ path, s: { status: 'failed', doc: null, pages: 0 } }) },
+      error => {
+        if (!cancelled) setState({ path, s: { status: 'failed', denied: error instanceof FileAccessDeniedError, doc: null, pages: 0 } })
+      },
     )
     return () => { cancelled = true }
   }, [bucket, path, sensitive])

@@ -126,15 +126,26 @@ function SolutionPdfPages({ url, name }: { url: string; name: string }) {
  * остаётся в старом разрешении.
  */
 function SolutionPdfPage({
-  pdf, pageNumber, width,
+  pdf, pageNumber, width, paged = false,
 }: {
   pdf: pdfjs.PDFDocumentProxy
   pageNumber: number
   width: number
+  paged?: boolean
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const taskRef = useRef<pdfjs.RenderTask | null>(null)
+  const paintedScale = useRef(0)
+  const pageRef = useRef<pdfjs.PDFPageProxy | null>(null)
   const [ratio, setRatio] = useState<number | null>(null)
+
+  // У листалки видна одна страница. Освобождаем декодированный скан
+  // при переходе, но сохраняем его при изменении масштаба.
+  useEffect(() => () => {
+    if (paged) pageRef.current?.cleanup()
+    pageRef.current = null
+    paintedScale.current = 0
+  }, [pdf, pageNumber, paged])
 
   useEffect(() => {
     if (!width) return
@@ -142,18 +153,25 @@ function SolutionPdfPage({
 
     pdf.getPage(pageNumber).then(page => {
       if (cancelled || !canvasRef.current) return
+      pageRef.current = page
       const base = page.getViewport({ scale: 1 })
       const scale = Math.max(0.1, width / base.width)
       const viewport = page.getViewport({ scale })
       const dpr = window.devicePixelRatio || 1
-      const renderViewport = page.getViewport({ scale: scale * dpr })
+      // ≈ A4 при 300 dpi. Размер страницы в CSS не меняется даже при зуме 300%.
+      const maxScale = paged ? Math.sqrt(9_000_000 / (base.width * base.height)) : Infinity
+      const renderScale = Math.min(scale * dpr, maxScale)
 
       const canvas = canvasRef.current
-      canvas.width = renderViewport.width
-      canvas.height = renderViewport.height
       canvas.style.width = `${viewport.width}px`
       canvas.style.height = `${viewport.height}px`
       setRatio(viewport.width / viewport.height)
+      // За пределом разрешения меняется только размер в CSS.
+      if (paged && paintedScale.current === renderScale) return
+      paintedScale.current = 0
+      const renderViewport = page.getViewport({ scale: renderScale })
+      canvas.width = renderViewport.width
+      canvas.height = renderViewport.height
 
       // Предыдущая отрисовка могла не закончиться: при быстром перетаскивании
       // ползунка их набегает несколько, и без отмены они дерутся за холст.
@@ -162,16 +180,16 @@ function SolutionPdfPage({
       if (!context) return
       const task = page.render({ canvas, canvasContext: context, viewport: renderViewport })
       taskRef.current = task
-      task.promise.catch((error: any) => {
-        if (error?.name !== 'RenderingCancelledException') return
-      })
+      task.promise.then(() => {
+        if (!cancelled) paintedScale.current = renderScale
+      }).catch(() => { /* отменённая или неудачная отрисовка не кэшируется */ })
     }).catch(() => undefined)
 
     return () => {
       cancelled = true
       taskRef.current?.cancel()
     }
-  }, [pdf, pageNumber, width])
+  }, [pdf, pageNumber, width, paged])
 
   return (
     <div
