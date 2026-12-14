@@ -16,8 +16,14 @@ import { cn } from '@/utils/cn'
  */
 const ZOOMS = [1, 1.5, 2, 3]
 
-export function ConditionViewer({ path, title }: { path: string; title: string }) {
-  const pdf = useSignedPdf(MOCK_EXAMS_BUCKET, path, { sensitive: true })
+export function ConditionViewer({ path, title, bucket = MOCK_EXAMS_BUCKET }: {
+  path: string
+  title: string
+  bucket?: typeof MOCK_EXAMS_BUCKET | 'topic-homework' | 'topic-materials'
+}) {
+  const topic = bucket !== MOCK_EXAMS_BUCKET
+  // Always use the short, memory-only signature, including gated solutions.
+  const pdf = useSignedPdf(bucket, path, { sensitive: true })
   const [page, setPage] = useState(1)
   const [zoomAt, setZoomAt] = useState(0)
   const zoom = ZOOMS[zoomAt]
@@ -29,12 +35,16 @@ export function ConditionViewer({ path, title }: { path: string; title: string }
   // Новая страница — с её начала.
   useEffect(() => { scroller.current?.scrollTo?.({ top: 0, left: 0 }) }, [page])
 
+  if (topic && pdf.status === 'failed' && pdf.denied) {
+    return <p role="alert">Нет доступа к PDF. Обратитесь к преподавателю.</p>
+  }
+
   return (
     <section className="flex min-w-0 flex-col gap-2.5" data-testid="mock-lesson-tasks" aria-label="Задания">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-bold text-graphite-900">{title}</h2>
-        <SignedFileLink bucket={MOCK_EXAMS_BUCKET} url={path} sensitive className="inline-flex min-h-9 items-center gap-1 text-[13px] font-semibold text-primary-600 hover:underline">
-          <span data-testid="mock-lesson-condition" className="inline-flex items-center gap-1"><ExternalLink size={13} aria-hidden />Открыть PDF</span>
+        <SignedFileLink bucket={bucket} url={path} sensitive download={topic} className="inline-flex min-h-9 items-center gap-1 text-[13px] font-semibold text-primary-600 hover:underline">
+          <span data-testid="mock-lesson-condition" className="inline-flex items-center gap-1"><ExternalLink size={13} aria-hidden />{topic ? 'Скачать PDF' : 'Открыть PDF'}</span>
         </SignedFileLink>
       </div>
       {pdf.status === 'ready' && (
@@ -72,13 +82,13 @@ export function ConditionViewer({ path, title }: { path: string; title: string }
         }}
       >
         {pdf.status === 'ready' ? (
-          <PdfPageView doc={pdf.doc} page={page} zoom={zoom} label={`Задания, страница ${page} из ${pages}`} />
+          <PdfPageView doc={pdf.doc} paged={topic} page={page} zoom={zoom} label={`Задания, страница ${page} из ${pages}`} />
         ) : pdf.status === 'failed' ? (
           <p className="max-w-[420px] px-4 py-8 text-center text-sm text-graphite-600" data-testid="mock-lesson-tasks-failed">
-            Задания не получилось показать на странице — откройте их ссылкой «Открыть PDF» выше.
+            {topic ? 'Не удалось показать файл. Попробуйте скачать PDF.' : 'Задания не получилось показать на странице — откройте их ссылкой «Открыть PDF» выше.'}
           </p>
         ) : (
-          <span className="inline-flex items-center gap-2 py-10 text-sm text-graphite-400"><Loader2 size={16} className="animate-spin" />Готовлю задания…</span>
+          <span className="inline-flex items-center gap-2 py-10 text-sm text-graphite-400"><Loader2 size={16} className="animate-spin" />{topic ? 'Открываю PDF…' : 'Готовлю задания…'}</span>
         )}
       </div>
       {pdf.status === 'ready' && pages > 1 && <span className="text-[13px] text-graphite-500 lg:hidden">листайте пальцем или стрелками · можно увеличить</span>}

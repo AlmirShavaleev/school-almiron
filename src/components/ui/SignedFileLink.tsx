@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  fileNameFromStoragePath, getSignedFileUrl,
+  extractStoragePath, fileNameFromStoragePath, getSignedFileUrl, isTopicPdfPath,
   SHORT_SIGNED_URL_TTL_S, SIGNED_URL_TTL_S,
   type PrivateBucket,
 } from '@/lib/storage'
@@ -38,6 +38,25 @@ interface Props {
  */
 export function SignedFileLink({ bucket, url, className, title, children, onClick, download, sensitive = false }: Props) {
   const [busy, setBusy] = useState(false)
+
+  // A restored tab must reopen the object under the current session, not replay a JWT.
+  if (!download && (bucket === 'topic-homework' || bucket === 'topic-materials') && url && fileExtLabel(url) === 'pdf') {
+    // Malformed legacy escapes stay on the click handler's existing error path.
+    let path: string | null = null
+    try { path = extractStoragePath(url, bucket) } catch { /* invalid URL */ }
+    if (path && isTopicPdfPath(path)) {
+      return (
+        <a href={`/topic-pdf#${new URLSearchParams({ [bucket]: path })}`} target="_blank" rel="noopener"
+          className={className} title={title} onClick={e => {
+            e.stopPropagation()
+            onClick?.(e)
+            noteUrgentNav('file-open:pdf')
+          }}>
+          {children}
+        </a>
+      )
+    }
+  }
 
   async function handleClick(e: React.MouseEvent) {
     e.preventDefault()

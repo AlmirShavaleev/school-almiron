@@ -34,7 +34,7 @@ vi.mock('pdfjs-dist', () => ({
 }))
 vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: 'worker.js' }))
 
-import SolutionPdfPages from '@/components/courseProgram/SolutionPdfPages'
+import SolutionPdfPages, { SolutionPdfPage } from '@/components/courseProgram/SolutionPdfPages'
 
 /** ResizeObserver в jsdom нет; подменяем управляемым. */
 let notify: ((width: number) => void) | null = null
@@ -63,6 +63,31 @@ describe('SolutionPdfPages', () => {
     // настоящий `waitFor` её пережидает, а вместе с `useFakeTimers` он
     // блокируется — таймеры крутит он сам.
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, value: 700 })
+  })
+
+  it('при 300% сохраняет ширину, ограничивает холст и освобождает скан при перелистывании', async () => {
+    const cleanup = vi.fn()
+    const getPage = vi.fn(async (n: number) => ({ ...fakePage(n), cleanup }))
+    const pdf = { getPage } as unknown as import('pdfjs-dist').PDFDocumentProxy
+    const page = (n: number, width: number) => <SolutionPdfPage pdf={pdf} pageNumber={n} width={width} paged />
+    const view = render(page(1, 380))
+    await waitFor(() => expect(renderCalls).toHaveLength(1))
+    expect(renderCalls[0].width).toBe(380)
+    view.rerender(page(1, 3000))
+    await waitFor(() => expect(renderCalls).toHaveLength(2))
+    const canvas = view.container.querySelector('canvas')!
+    expect(canvas.width * canvas.height).toBeLessThanOrEqual(9_000_000)
+    expect(canvas.width).toBeGreaterThan(2400)
+    expect(canvas.style.width).toBe('3000px')
+    view.rerender(page(1, 3400))
+    await waitFor(() => expect(canvas.style.width).toBe('3400px'))
+    expect(renderCalls).toHaveLength(2)
+    expect(cleanup).not.toHaveBeenCalled()
+    view.rerender(page(2, 3000))
+    await waitFor(() => expect(renderCalls).toHaveLength(3))
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    view.unmount()
+    expect(cleanup).toHaveBeenCalledTimes(2)
   })
 
   async function mount() {

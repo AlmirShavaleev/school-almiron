@@ -11,11 +11,12 @@ import { Loader2 } from 'lucide-react'
  */
 const SolutionPdfPage = lazy(() => import('@/components/courseProgram/SolutionPdfPages').then(m => ({ default: m.SolutionPdfPage })))
 
-export function PdfPageView({ doc, page, zoom = 1, className, label }: {
+export function PdfPageView({ doc, page, zoom = 1, paged, className, label }: {
   doc: PDFDocumentProxy
   page: number
   /** 1 — по ширине коробки; больше — шире коробки, коробка прокручивается. */
   zoom?: number
+  paged?: boolean
   className?: string
   label?: string
 }) {
@@ -38,7 +39,7 @@ export function PdfPageView({ doc, page, zoom = 1, className, label }: {
         <PageBoundary>
           <Suspense fallback={<PageLoading />}>
             <div style={{ width: w }}>
-              <SolutionPdfPage pdf={doc} pageNumber={page} width={w} />
+              <SolutionPdfPage pdf={doc} pageNumber={page} width={w} paged={paged} />
             </div>
           </Suspense>
         </PageBoundary>
