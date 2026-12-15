@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useCallback } from 'react'
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
 import { physicsDifficultyByExternalId, getPhysicsDifficultyOrder, type PhysicsDifficulty } from '@/lib/physicsDifficulty'
@@ -1259,27 +1259,29 @@ type TopicTaskOptions = {
 async function loadTopicTaskIndex(topicId: string, userId: string, view: CatalogViewMode, signal: AbortSignal) {
   // Индекс нужен для точных счётчиков и фильтров по всей теме. Тяжёлые поля
   // задач и иллюстрации запрашиваются отдельно только для видимых порций.
-  const rows = await fetchAllPagedRows<TopicTaskIndexRow>((from, to) => {
-    let query = db.from('catalog_tasks')
-      .select('id,position,external_id,difficulty,links:catalog_task_topics!inner(topic_id),completed:catalog_task_attempts(task_id)')
-      .eq('is_published', true)
-      .eq('links.topic_id', topicId)
-      .eq('completed.profile_id', userId)
-      .eq('completed.verdict', 'correct')
-      .limit(1, { referencedTable: 'completed' })
-      .order('position')
-      .order('id')
-    if (view === 'physics-topics') query = query.eq('links.source', AI_PHYSICS_SOURCE).eq('links.is_primary', true)
+  // Сначала отбираем связи по индексу topic_id. Внутри темы task_id уникален,
+  // поэтому границы порций стабильны даже при одинаковых позициях задач.
+  const links = await fetchAllPagedRows<{ task: TopicTaskIndexRow }>((from, to) => {
+    let query = db.from('catalog_task_topics')
+      .select('task:catalog_tasks!inner(id,position,external_id,difficulty,completed:catalog_task_attempts(task_id))')
+      .eq('topic_id', topicId)
+      .eq('task.is_published', true)
+      .eq('task.completed.profile_id', userId)
+      .eq('task.completed.verdict', 'correct')
+      .limit(1, { referencedTable: 'task.completed' })
+      .order('task_id')
+    if (view === 'physics-topics') query = query.eq('source', AI_PHYSICS_SOURCE).eq('is_primary', true)
     return query.range(from, to).abortSignal(signal)
   })
 
-  if (view === 'physics-topics') {
-    rows.sort((a, b) =>
-      getPhysicsDifficultyOrder(a.difficulty) - getPhysicsDifficultyOrder(b.difficulty)
-      || a.position - b.position
-      || a.external_id - b.external_id,
-    )
-  }
+  const rows = links.map(link => link.task)
+  const physics = view === 'physics-topics'
+  rows.sort((a, b) =>
+    (physics ? getPhysicsDifficultyOrder(a.difficulty) - getPhysicsDifficultyOrder(b.difficulty) : 0)
+    || a.position - b.position
+    || (physics ? a.external_id - b.external_id : 0)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  )
   return rows.map(({ completed, ...task }): TopicTaskIndexEntry => ({ ...task, done: completed.length > 0 }))
 }
 
@@ -1297,8 +1299,32 @@ async function loadTopicTaskPage(ids: string[], signal: AbortSignal): Promise<Ca
   return ((rows.data ?? []) as CatalogTask[]).map(task => applyTaskTexts(task, texts.get(task.id)))
 }
 
+type TopicPage = { tasks: CatalogTask[]; expiresAt: number }
+
+// При смене фильтра часть карточек уже получена в других порциях. Срок
+// доступа к текстам не продлеваем: новая порция устаревает вместе с самой старой.
+async function loadTopicPage(client: QueryClient, scope: readonly unknown[], ids: string[], signal: AbortSignal): Promise<TopicPage> {
+  const now = Date.now()
+  const missing = new Set(ids)
+  const tasks: CatalogTask[] = []
+  let expiresAt = now + CATALOG_STRUCTURE_CACHE_MS
+  for (const page of client.getQueryCache().findAll({ queryKey: scope })) {
+    const cached = page.state.data as TopicPage | undefined
+    if (!cached || page.state.isInvalidated || cached.expiresAt <= now) continue
+    for (const task of cached.tasks) {
+      if (!missing.delete(task.id)) continue
+      tasks.push(task)
+      expiresAt = Math.min(expiresAt, cached.expiresAt)
+    }
+    if (!missing.size) break
+  }
+  if (missing.size) tasks.push(...await loadTopicTaskPage([...missing], signal))
+  return { tasks, expiresAt }
+}
+
 export function useCatalogTopicTasks(topicId: string | undefined, options: TopicTaskOptions) {
   const { profile } = useAuthStore()
+  const client = useQueryClient()
   const syncCompletion = useCatalogCompletionSync()
   const { view, retryKey, filter, difficulties, pageSize, visibleCount } = options
   const userId = profile?.id
@@ -1315,15 +1341,17 @@ export function useCatalogTopicTasks(topicId: string | undefined, options: Topic
   }), [index.data, filter, difficulties])
   const visible = filtered.slice(0, visibleCount)
   const idsByPage = chunk(visible.map(task => task.id), pageSize)
+  const scope = ['catalog-topic-task-page', userId, profile?.role, retryKey, topicId, view] as const
   const pages = useQueries({
     queries: idsByPage.map(ids => ({
-      queryKey: ['catalog-topic-task-page', userId, profile?.role, retryKey, ids] as const,
-      queryFn: ({ signal }: { signal: AbortSignal }) => loadTopicTaskPage(ids, signal),
-      staleTime: CATALOG_STRUCTURE_CACHE_MS,
+      queryKey: [...scope, ids] as const,
+      queryFn: ({ signal }: { signal: AbortSignal }) => loadTopicPage(client, scope, ids, signal),
+      staleTime: ({ state }: { state: { data?: TopicPage; dataUpdatedAt: number } }) =>
+        state.data ? Math.max(0, state.data.expiresAt - state.dataUpdatedAt) : CATALOG_STRUCTURE_CACHE_MS,
     })),
   })
 
-  const loadedTasks = new Map(pages.flatMap(page => (page.data ?? []).map(task => [task.id, task] as const)))
+  const loadedTasks = new Map(pages.flatMap(page => (page.data?.tasks ?? []).map(task => [task.id, task] as const)))
   const tasks = visible.flatMap(row => {
     const task = loadedTasks.get(row.id)
     return task ? [{ ...task, is_completed: row.done }] : []

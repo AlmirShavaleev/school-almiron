@@ -108,7 +108,8 @@ describe('Performance — pagination', () => {
     const src = read('src/hooks/useCatalog.ts')
     expect(src).toContain('filtered.slice(0, visibleCount)')
     expect(src).toContain('chunk(visible.map(task => task.id), pageSize)')
-    expect(src).toContain('loadTopicTaskPage(ids, signal)')
+    expect(src).toContain('loadTopicPage(client, scope, ids, signal)')
+    expect(src).toContain('loadTopicTaskPage([...missing], signal)')
   })
 
   it('show-more button shows remaining count and total', () => {
@@ -1084,7 +1085,7 @@ describe('Physics topics mode', () => {
   it('useCatalogTopicTasks filters physics-topics by source', () => {
     const src = read('src/hooks/useCatalog.ts')
     expect(src).toContain("view === 'physics-topics'")
-    expect(src).toContain("query.eq('links.source', AI_PHYSICS_SOURCE).eq('links.is_primary', true)")
+    expect(src).toContain("query.eq('source', AI_PHYSICS_SOURCE).eq('is_primary', true)")
     expect(src).toContain('difficulty, statement_html')
   })
 
