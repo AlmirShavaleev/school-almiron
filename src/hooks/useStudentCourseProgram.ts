@@ -169,16 +169,28 @@ export interface CourseInfo {
   curator:     StaffInfo | null
 }
 
-async function fetchAllPagedRows<T>(
-  buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message?: string } | null }>,
-): Promise<T[]> {
-  const rows: T[] = []
-  for (let from = 0; ; from += SELECT_PAGE_SIZE) {
-    const { data, error } = await buildQuery(from, from + SELECT_PAGE_SIZE - 1)
-    if (error) throw new Error(error.message ?? 'Не удалось загрузить данные')
-    if (!data || data.length === 0) break
-    rows.push(...data)
-    if (data.length < SELECT_PAGE_SIZE) break
+type CourseMaterial = {
+  topic_id: string; kind: string; section: string | null
+  url?: string | null; position?: number | null; file_name?: string | null
+}
+
+async function loadCourseMaterials(ids: string[]): Promise<CourseMaterial[]> {
+  const rows: CourseMaterial[] = []
+  // Stable chunks give the same cache key even if embedded topics change order.
+  const sorted = [...new Set(ids)].sort()
+  for (let i = 0; i < sorted.length; i += 300) {
+    const topicIds = sorted.slice(i, i + 300)
+    for (let from = 0; ; from += SELECT_PAGE_SIZE) {
+      const page = await onlyEgeTrack(supabase.from('topic_material_items')
+        .select('topic_id, kind, section, url, position, file_name')
+        .eq('is_visible', true)
+        .in('topic_id', topicIds))
+        .order('id')
+        .range(from, from + SELECT_PAGE_SIZE - 1)
+      if (page.error) throw new Error(page.error.message)
+      rows.push(...(page.data ?? []))
+      if (!page.data || page.data.length < SELECT_PAGE_SIZE) break
+    }
   }
   return rows
 }
@@ -300,17 +312,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
 
       // 4. Рубрики материалов + ДЗ темы + привязанные тесты + задачи к уроку
       const [materialRows, homeworkRows, assignmentRows, taskProgress, mockExams, topicLocks] = await Promise.all([
-        fetchAllPagedRows<{ topic_id: string; kind: string; section: string | null; url?: string | null; position?: number | null }>((from, to) =>
-          // §234: тренировка — не рубрика темы и не шаг «тема пройдена».
-          // §274: url и position — превью первого видео на карточке урока.
-          onlyEgeTrack(supabase
-            .from('topic_material_items')
-            .select('topic_id, kind, section, url, position, file_name')
-            // §285. Ученику скрытое и так не приходит (RLS); персоналу в
-            // предпросмотре — приходит, а видеть его как ученик он не должен.
-            .eq('is_visible', true)
-            .in('topic_id', topicIds))
-            .range(from, to)),
+        loadCourseMaterials(topicIds),
         (async () => {
           // §250. В предпросмотре — только опубликованные: ученику черновик
           // ДЗ не виден (RLS), а персоналу отдаётся. У ученика фильтр ничего
@@ -346,7 +348,6 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
         // расчёт «ученик без прогресса» для превью). Курс по датам — 'schedule'.
         fetchCourseTopicLocks(course.id),
       ])
-      setCourseLocks(topicLocks)
       const lockById = topicLocks?.mode === 'progress'
         ? new Map(topicLocks.topics.map(l => [l.topic_id, l]))
         : null
@@ -355,20 +356,21 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
       // персонала своих попыток нет, а под его RLS пришли бы чужие.
       const homeworkIds   = homeworkRows.map(h => h.id)
       const assignmentIds = assignmentRows.map(a => a.id)
+      type CourseAttempt = TopicHomeworkAttemptRow & { topic_homework_reviews: TopicHomeworkReviewRow[] | null }
       type TestAttemptRow = { assignment_id: string; status: string; total_points: number | null; max_points: number | null }
 
       const [attempts, testAttempts, markRows] = studentId === null
-        ? [[] as TopicHomeworkAttemptRow[], [] as TestAttemptRow[], [] as { topic_id: string; group_key: string }[]]
+        ? [[] as CourseAttempt[], [] as TestAttemptRow[], [] as { topic_id: string; group_key: string }[]]
         : await Promise.all([
           (async () => {
-            if (!homeworkIds.length) return [] as TopicHomeworkAttemptRow[]
+            if (!homeworkIds.length) return [] as CourseAttempt[]
             const { data, error } = await supabase
               .from('topic_homework_attempts')
-              .select('id, homework_id, student_id, attempt_number, status, submitted_at, created_at, updated_at')
+              .select('id, homework_id, student_id, attempt_number, status, submitted_at, created_at, updated_at, topic_homework_reviews(id, attempt_id, reviewer_id, decision, comment, score, created_at)')
               .eq('student_id', studentId)
               .in('homework_id', homeworkIds)
             if (error) throw new Error(error.message ?? 'Не удалось загрузить попытки')
-            return (data || []) as unknown as TopicHomeworkAttemptRow[]
+            return (data || []) as unknown as CourseAttempt[]
           })(),
           (async () => {
             if (!assignmentIds.length) return [] as TestAttemptRow[]
@@ -394,17 +396,8 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
           })(),
         ])
 
-      // 6. Вердикты по попыткам ученика (балл + комментарий)
-      const attemptIds = attempts.map(a => a.id)
-      let reviews: TopicHomeworkReviewRow[] = []
-      if (attemptIds.length) {
-        const { data, error } = await supabase
-          .from('topic_homework_reviews')
-          .select('id, attempt_id, reviewer_id, decision, comment, score, created_at')
-          .in('attempt_id', attemptIds)
-        if (error) throw new Error(error.message ?? 'Не удалось загрузить проверки')
-        reviews = (data || []) as unknown as TopicHomeworkReviewRow[]
-      }
+      // 6. Проверки пришли вместе с попытками. Вложенное чтение не отбрасывает попытки без проверки.
+      const reviewsByAttempt = new Map(attempts.map(a => [a.id, a.topic_homework_reviews]))
 
       // 7. Индексы
       const marksByTopic = new Map<string, Set<TopicGroupKey>>()
@@ -444,7 +437,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
             const hwAttempts = hw ? attemptsByHw.get(hw.id) ?? [] : []
             const hwStatus = hw ? homeworkStatus(hwAttempts) : null
             const shown = statusAttempt(hwAttempts)
-            const review = reviewOfAttempt(reviews, shown?.id ?? null)
+            const review = shown ? reviewOfAttempt(reviewsByAttempt.get(shown.id) ?? [], shown.id) : null
             if (hw) sections.add('homework')
 
             const assignment = assignmentByTopic.get(t.id) ?? null
@@ -522,6 +515,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
         }
       })
 
+      setCourseLocks(topicLocks)
       setModules(result)
       setMockExams(mockExams)
     } catch (e) {

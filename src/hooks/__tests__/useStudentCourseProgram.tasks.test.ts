@@ -14,6 +14,10 @@ const COURSE = 'c-1'
 
 const rpcCalls: { name: string; args: Record<string, unknown> }[] = []
 let rpcFails = false
+let extraTopics: { id: string; order_index: number }[] = []
+const materialReads = vi.fn()
+const reviewReads = vi.fn()
+let withAttempts = false
 
 const TASK_ROWS = [
   { topic_id: 'tp1', tasks_total: 7, closed: 3 },
@@ -50,11 +54,39 @@ vi.mock('@/lib/supabase', () => ({
       return Promise.resolve({ data: null, error: null })
     },
     from: (table: string) => {
+      if (table === 'topic_homework_reviews') reviewReads()
+      if (withAttempts && table === 'topic_homework') return chain([
+        { id: 'h1', topic_id: 'tp1' }, { id: 'h2', topic_id: 'tp2' },
+      ])
+      if (withAttempts && table === 'topic_homework_attempts') {
+        const verified = chain([
+          { id: 'a1', homework_id: 'h1', status: 'accepted', attempt_number: 1, topic_homework_reviews: [
+            { attempt_id: 'a1', created_at: '2026-11-03', score: 8, comment: 'new' },
+            { attempt_id: 'a1', created_at: '2026-11-02', score: 4, comment: 'old' },
+          ] },
+          { id: 'a2', homework_id: 'h2', status: 'submitted', attempt_number: 1, topic_homework_reviews: [] },
+        ])
+        verified.select = (select: string) => {
+          expect(select).toContain('topic_homework_reviews(')
+          return verified
+        }
+        return verified
+      }
+      if (table === 'topic_material_items') {
+        const materials = chain([{ topic_id: 'tp1', kind: 'file', section: 'notes' }])
+        materials.in = (column: string, ids: string[]) => {
+          expect(column).toBe('topic_id')
+          materialReads(ids)
+          return materials
+        }
+        return materials
+      }
       if (table === 'students') return chain({ id: 'st-1' })
       if (table === 'group_students') return chain([{ group_id: GROUP, groups: GROUP_ROW }])
       if (table === 'modules') return chain([{
         id: 'm1', title: 'Механика', order_index: 1,
         topics: [
+          ...extraTopics,
           { id: 'tp1', title: 'Тема 1', order_index: 1, max_score: 100, available_from: null, is_open: true },
           { id: 'tp2', title: 'Тема 2', order_index: 2, max_score: 100, available_from: null, is_open: true },
           { id: 'tp3', title: 'Тема 3', order_index: 3, max_score: 100, available_from: null, is_open: true },
@@ -76,9 +108,35 @@ const topicsOf = (modules: { topics: { id: string; tasks_total: number; tasks_cl
   Object.fromEntries(modules[0].topics.map(t => [t.id, [t.tasks_total, t.tasks_closed]]))
 
 beforeEach(() => {
+  withAttempts = false
+  reviewReads.mockClear()
+  extraTopics = []
+  materialReads.mockClear()
   rpcCalls.length = 0
   rpcFails = false
   PROFILE = { id: 'p-1', role: 'student' }
+})
+
+describe('материалы и проверки программы курса', () => {
+  it('выбирает свежую проверку и сохраняет попытки без проверки без дополнительного запроса', async () => {
+    withAttempts = true
+    const { result } = renderHook(() => useStudentCourseProgram(GROUP))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    const [first, second] = result.current.modules[0].topics
+    expect(first).toMatchObject({ hw_score: 8, hw_comment: 'new', hw_status: 'accepted' })
+    expect(second).toMatchObject({ hw_score: null, hw_comment: null, hw_status: 'submitted' })
+    expect(reviewReads).not.toHaveBeenCalled()
+  })
+  it('запрашивает большие курсы стабильными порциями без нового RPC', async () => {
+    extraTopics = Array.from({ length: 298 }, (_, i) => ({ id: String(298 - i), order_index: i + 4 }))
+    const { result } = renderHook(() => useStudentCourseProgram(GROUP))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.error).toBeFalsy()
+    const chunks = materialReads.mock.calls.map(([ids]) => ids as string[])
+    expect(chunks.map(c => c.length)).toEqual([300, 1])
+    expect(chunks.flat()).toEqual([...extraTopics.map(t => t.id), 'tp1', 'tp2', 'tp3'].sort())
+    expect(rpcCalls.some(r => r.name === 'course_material_index')).toBe(false)
+  })
 })
 
 describe('загрузка курса при обновлении профиля', () => {
