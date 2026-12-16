@@ -521,6 +521,28 @@ function StudentCourseContent({ groupId }: { groupId?: string }) {
   // §224.2. Одно «сейчас» по часам базы на баннер и раздел «Пробники»: у
   // идущего пробника главная кнопка — в баннере, в разделе — тихая ссылка.
   const mockNow = useServerNow(mockExams[0]?.server_now ?? assessments.data?.serverNow ?? null)
+  useScreenReadyTiming('course', !preview && !loading && !!course && !error)
+
+  if (loading) return (
+    <div className="flex items-center justify-center h-64 text-gray-400 gap-2">
+      <Loader2 size={20} className="animate-spin" />Загрузка…
+    </div>
+  )
+
+  if (error) return (
+    <div className="flex flex-col items-center justify-center h-64 text-red-500 gap-2">
+      <AlertCircle size={32} className="opacity-60" />
+      <p>{error}</p>
+    </div>
+  )
+
+  if (!course) return (
+    <div className="flex flex-col items-center justify-center h-64 text-gray-400 gap-2">
+      <BookOpen size={40} className="opacity-30" />
+      <p>{preview ? 'Курс не найден или это каркас — у учеников его нет' : 'Вы не записаны ни в одну группу'}</p>
+    </div>
+  )
+
   const mockBannerOpen = mockAlert(mockExams, mockNow)?.kind === 'open'
 
   // Курс = сумма разделов по тому же правилу, иначе цифры на двух уровнях
@@ -532,7 +554,7 @@ function StudentCourseContent({ groupId }: { groupId?: string }) {
   const lessonModules = modules.filter(m => !isWorksOnlyModule(m))
   const courseMode: 'progress' | 'schedule' =
     courseLocks?.mode ?? (course?.id && extras?.progressMode.has(course.id) ? 'progress' : 'schedule')
-  const courseTitle = course ? publicTitle(course.title, course.id ? extras?.showcase.get(course.id) : null) : ''
+  const courseTitle = publicTitle(course.title, extras?.showcase.get(course.id))
   // Прогресса с сервера нет (предпросмотр персонала, сбой RPC) — по программе:
   // те же счётчики §280, что и прежде (пройдено / темы в счёт / открыто).
   const fallbackModules = lessonModules.map(m => ({
@@ -565,28 +587,6 @@ function StudentCourseContent({ groupId }: { groupId?: string }) {
     const idx = mod ? mod.topics.findIndex(t => t.id === n.topicId) : -1
     return { title: n.title, href: continueHref(groupId, n), where: mod ? `${mod.title} · урок ${idx + 1}` : n.moduleTitle }
   })()
-
-  useScreenReadyTiming('course', !preview && !loading && !!course && !error)
-
-  if (loading) return (
-    <div className="flex items-center justify-center h-64 text-gray-400 gap-2">
-      <Loader2 size={20} className="animate-spin" />Загрузка…
-    </div>
-  )
-
-  if (error) return (
-    <div className="flex flex-col items-center justify-center h-64 text-red-500 gap-2">
-      <AlertCircle size={32} className="opacity-60" />
-      <p>{error}</p>
-    </div>
-  )
-
-  if (!course) return (
-    <div className="flex flex-col items-center justify-center h-64 text-gray-400 gap-2">
-      <BookOpen size={40} className="opacity-30" />
-      <p>{preview ? 'Курс не найден или это каркас — у учеников его нет' : 'Вы не записаны ни в одну группу'}</p>
-    </div>
-  )
 
   // ── Find current module data (keep live) ─────────────────────────────────────
   const activeMod = !programLocked && selectedModule

@@ -24,6 +24,27 @@ beforeEach(() => {
 })
 
 describe('coalesceReads', () => {
+  it('индекс курса объединяет только одинаковые чтения и сбрасывается после записи', async () => {
+    const base = vi.fn(async () => new Response('[]'))
+    const f = coalesceReads(base, now)
+    const read = (token = 's1', topic = 't1') => f(`${BASE}/rest/v1/rpc/course_material_index`, {
+      method: 'POST', headers: auth(token), body: JSON.stringify({ p_topic_ids: [topic] }),
+    })
+    await Promise.all([read(), read()])
+    clock += CONTENT_TTL_MS - 1
+    await read()
+    expect(base).toHaveBeenCalledTimes(1)
+    await read('s2')
+    await read('s1', 't2')
+    expect(base).toHaveBeenCalledTimes(3)
+    clock++
+    await read()
+    expect(base).toHaveBeenCalledTimes(4)
+    await f(`${BASE}/rest/v1/topic_homework_attempts`, { method: 'POST' })
+    await read()
+    expect(base).toHaveBeenCalledTimes(6)
+  })
+
   it('одновременные одинаковые GET — один запрос, каждый получает свой читаемый ответ', async () => {
     const d = deferred()
     const base = vi.fn(() => d.promise)
