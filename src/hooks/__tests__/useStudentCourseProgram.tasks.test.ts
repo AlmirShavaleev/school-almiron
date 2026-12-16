@@ -14,7 +14,6 @@ const COURSE = 'c-1'
 
 const rpcCalls: { name: string; args: Record<string, unknown> }[] = []
 let rpcFails = false
-let indexResult: { data: unknown; error: { code: string; message: string } | null }
 let extraTopics: { id: string; order_index: number }[] = []
 const materialReads = vi.fn()
 const reviewReads = vi.fn()
@@ -46,7 +45,6 @@ vi.mock('@/lib/supabase', () => ({
   supabase: {
     rpc: (name: string, args: Record<string, unknown>) => {
       rpcCalls.push({ name, args })
-      if (name === 'course_material_index') return Promise.resolve(indexResult)
       if (name === 'my_course_topic_locks') return Promise.resolve({ data: { mode: 'progress', topics: [] }, error: null })
       if (name === 'course_topic_tasks_progress_for_student') {
         return rpcFails
@@ -75,8 +73,13 @@ vi.mock('@/lib/supabase', () => ({
         return verified
       }
       if (table === 'topic_material_items') {
-        materialReads()
-        return chain([{ topic_id: 'tp1', kind: 'file', section: 'notes' }])
+        const materials = chain([{ topic_id: 'tp1', kind: 'file', section: 'notes' }])
+        materials.in = (column: string, ids: string[]) => {
+          expect(column).toBe('topic_id')
+          materialReads(ids)
+          return materials
+        }
+        return materials
       }
       if (table === 'students') return chain({ id: 'st-1' })
       if (table === 'group_students') return chain([{ group_id: GROUP, groups: GROUP_ROW }])
@@ -109,13 +112,12 @@ beforeEach(() => {
   reviewReads.mockClear()
   extraTopics = []
   materialReads.mockClear()
-  indexResult = { data: [], error: null }
   rpcCalls.length = 0
   rpcFails = false
   PROFILE = { id: 'p-1', role: 'student' }
 })
 
-describe('индекс материалов программы курса', () => {
+describe('материалы и проверки программы курса', () => {
   it('выбирает свежую проверку и сохраняет попытки без проверки без дополнительного запроса', async () => {
     withAttempts = true
     const { result } = renderHook(() => useStudentCourseProgram(GROUP))
@@ -125,49 +127,15 @@ describe('индекс материалов программы курса', () =
     expect(second).toMatchObject({ hw_score: null, hw_comment: null, hw_status: 'submitted' })
     expect(reviewReads).not.toHaveBeenCalled()
   })
-  it('запрашивает большие курсы стабильными порциями и не перечитывает пустой результат', async () => {
+  it('запрашивает большие курсы стабильными порциями без нового RPC', async () => {
     extraTopics = Array.from({ length: 298 }, (_, i) => ({ id: String(298 - i), order_index: i + 4 }))
     const { result } = renderHook(() => useStudentCourseProgram(GROUP))
     await waitFor(() => expect(result.current.loading).toBe(false))
-    const chunks = rpcCalls.filter(r => r.name === 'course_material_index').map(r => r.args.p_topic_ids as string[])
+    expect(result.current.error).toBeFalsy()
+    const chunks = materialReads.mock.calls.map(([ids]) => ids as string[])
     expect(chunks.map(c => c.length)).toEqual([300, 1])
     expect(chunks.flat()).toEqual([...extraTopics.map(t => t.id), 'tp1', 'tp2', 'tp3'].sort())
-    expect(materialReads).not.toHaveBeenCalled()
-  })
-
-  it('собирает рубрики и превью из одного ответа без повторного чтения таблицы', async () => {
-    const guid = '36f7d570-4978-4ae6-8a9b-102a13f6b452'
-    indexResult.data = [
-      { topic_id: 'tp1', kind: 'file', section: 'theory' },
-      { topic_id: 'tp1', kind: 'video', url: `https://iframe.mediadelivery.net/embed/777/${guid}`, position: 1, file_name: 'thumbnail.jpg' },
-    ]
-    const { result } = renderHook(() => useStudentCourseProgram(GROUP))
-    await waitFor(() => expect(result.current.loading).toBe(false))
-    expect(rpcCalls.filter(r => r.name === 'course_material_index').map(r => r.args))
-      .toEqual([{ p_topic_ids: ['tp1', 'tp2', 'tp3'] }])
-    const topic = result.current.modules[0].topics[0]
-    expect(topic.sections).toEqual(new Set(['theory', 'video']))
-    expect(topic.video_guid).toBe(guid)
-    expect(topic.video_thumb).toBe('thumbnail.jpg')
-    expect(materialReads).not.toHaveBeenCalled()
-  })
-
-  it.each(['PGRST202', null])('использует старое чтение при отсутствии RPC или превышении лимита (%s)', async code => {
-    indexResult = { data: null, error: code ? { code, message: 'missing' } : null }
-    const { result } = renderHook(() => useStudentCourseProgram(GROUP))
-    await waitFor(() => expect(result.current.loading).toBe(false))
-    expect(result.current.modules[0].topics[0].sections.has('notes')).toBe(true)
-    expect(materialReads).toHaveBeenCalledTimes(1)
-  })
-
-  it.each(['42501', '57014'])('не повторяет чтение после отказа или таймаута (%s)', async code => {
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      indexResult = { data: null, error: { code, message: 'unavailable' } }
-      const { result } = renderHook(() => useStudentCourseProgram(GROUP))
-      await waitFor(() => expect(result.current.error).toBe('unavailable'))
-      expect(materialReads).not.toHaveBeenCalled()
-    } finally { log.mockRestore() }
+    expect(rpcCalls.some(r => r.name === 'course_material_index')).toBe(false)
   })
 })
 

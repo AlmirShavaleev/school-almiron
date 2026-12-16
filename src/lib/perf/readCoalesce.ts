@@ -38,11 +38,8 @@ export const CONTENT_TABLES = new Set([
   'course_showcase', 'course_curators',
 ])
 const MAX_ENTRIES = 300
-// Standalone scalar RPC. It is not on the server's rpc_batch allowlist.
-const COURSE_INDEX = '/rest/v1/rpc/course_material_index'
 
 function ttlFor(pathname: string): number {
-  if (pathname === COURSE_INDEX) return CONTENT_TTL_MS
   const m = pathname.match(/^\/rest\/v1\/([\w-]+)$/)
   return m && CONTENT_TABLES.has(m[1]) ? CONTENT_TTL_MS : READ_TTL_MS
 }
@@ -86,7 +83,7 @@ function classify(method: string, pathname: string): Kind {
   if (m === 'GET' && pathname === '/auth/v1/user') return 'read'
   const rpc = pathname.match(/^\/rest\/v1\/rpc\/([\w-]+)$/)
   if (rpc && m === 'POST') {
-    if (pathname === COURSE_INDEX || READ_RPC.has(rpc[1])) return 'read'
+    if (READ_RPC.has(rpc[1])) return 'read'
     if (BACKGROUND_RPC.has(rpc[1])) return 'background'
     return 'write'
   }

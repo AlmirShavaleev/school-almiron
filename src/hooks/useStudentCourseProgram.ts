@@ -174,22 +174,12 @@ type CourseMaterial = {
   url?: string | null; position?: number | null; file_name?: string | null
 }
 
-async function loadCourseMaterials(ids: string[], preview: boolean): Promise<CourseMaterial[]> {
+async function loadCourseMaterials(ids: string[]): Promise<CourseMaterial[]> {
   const rows: CourseMaterial[] = []
   // Stable chunks give the same cache key even if embedded topics change order.
   const sorted = [...new Set(ids)].sort()
   for (let i = 0; i < sorted.length; i += 300) {
     const topicIds = sorted.slice(i, i + 300)
-    if (!preview) {
-      const { data, error } = await db.rpc('course_material_index', { p_topic_ids: topicIds })
-      if (!error && Array.isArray(data)) {
-        rows.push(...data)
-        continue
-      }
-      // Keep the old reader during rollout and for oversized indexes.
-      if (error && error.code !== 'PGRST202') throw new Error(error.message)
-      if (!error && data !== null) throw new Error('Неверный ответ индекса материалов')
-    }
     for (let from = 0; ; from += SELECT_PAGE_SIZE) {
       const page = await onlyEgeTrack(supabase.from('topic_material_items')
         .select('topic_id, kind, section, url, position, file_name')
@@ -322,7 +312,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
 
       // 4. Рубрики материалов + ДЗ темы + привязанные тесты + задачи к уроку
       const [materialRows, homeworkRows, assignmentRows, taskProgress, mockExams, topicLocks] = await Promise.all([
-        loadCourseMaterials(topicIds, preview),
+        loadCourseMaterials(topicIds),
         (async () => {
           // §250. В предпросмотре — только опубликованные: ученику черновик
           // ДЗ не виден (RLS), а персоналу отдаётся. У ученика фильтр ничего
