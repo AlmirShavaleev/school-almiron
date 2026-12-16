@@ -21,6 +21,7 @@ let attempts: TopicHomeworkAttemptRow[] = []
 let attemptFiles: any[] = []
 let reviews: TopicHomeworkReviewRow[] = []
 let loading = false
+let submissionRestriction = { loading: false, message: null as string | null, error: false }
 
 vi.mock(import('@/lib/storage'), async (importOriginal) => ({
   ...await importOriginal(),
@@ -29,7 +30,8 @@ vi.mock(import('@/lib/storage'), async (importOriginal) => ({
 
 vi.mock('@/hooks/useTopicHomework', () => ({
   useTopicHomework: () => ({
-    homework, files, attempts, attemptFiles, reviews, loading, error: null, reload: vi.fn(),
+    homework, files, attempts, attemptFiles, reviews, loading, error: null,
+    submissionRestriction, reload: vi.fn(),
     createHomework: vi.fn(), updateHomework: vi.fn(), uploadHomeworkFile: vi.fn(),
     startAttempt, uploadAttemptFiles, removeAttemptFile, reorderAttemptFiles, submitAttempt,
   }),
@@ -57,6 +59,7 @@ beforeEach(() => {
   attemptFiles = []
   reviews = []
   loading = false
+  submissionRestriction = { loading: false, message: null, error: false }
   startAttempt.mockReset().mockResolvedValue('att-new')
   submitAttempt.mockReset().mockResolvedValue(undefined)
   uploadAttemptFiles.mockReset().mockResolvedValue([])
@@ -92,6 +95,24 @@ describe('ДЗ ученику — просмотр', () => {
 })
 
 describe('ДЗ ученику — цикл сдачи', () => {
+  it('в режиме ручной сдачи показывает сообщение и скрывает загрузку и отправку', () => {
+    submissionRestriction = {
+      loading: false,
+      message: 'Выполненные задания необходимо передавать преподавателю лично для проверки. Сдача работ через Альмирон для вашего аккаунта временно недоступна.',
+      error: false,
+    }
+    attempts = [attempt(1, 'draft')]
+
+    renderStudent()
+
+    expect(screen.getByTestId('hw-manual-submission-notice')).toHaveTextContent('Автоматическая сдача ЦДЗ отключена.')
+    expect(screen.getByTestId('hw-manual-submission-notice')).toHaveTextContent('передавать преподавателю лично')
+    expect(screen.queryByTestId('hw-attempt-file-input')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('hw-submit-attempt')).not.toBeInTheDocument()
+    expect(screen.queryByText('Загрузить работу')).not.toBeInTheDocument()
+    expect(startAttempt).not.toHaveBeenCalled()
+  })
+
   it('без попыток предлагает загрузить работу', async () => {
     renderStudent()
     fireEvent.click(screen.getByText('Загрузить работу'))

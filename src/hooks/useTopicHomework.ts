@@ -55,12 +55,57 @@ export function useTopicHomework(topicId: string | null, options: {
   const [studentNames, setStudentNames] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Персональное ограничение онлайн-сдачи ЦДЗ. Ошибка чтения закрывает сдачу по умолчанию.
+  const [submissionRestriction, setSubmissionRestriction] = useState<{
+    profileId: string | null
+    loading: boolean
+    message: string | null
+    error: boolean
+  }>(() => ({
+    profileId: profile?.role === 'student' ? profile.id : null,
+    loading: profile?.role === 'student',
+    message: null,
+    error: false,
+  }))
   const [tick, setTick] = useState(0)
   const readVersion = useRef(0)
   const reload = useCallback(() => {
     readVersion.current += 1
     setTick(t => t + 1)
   }, [])
+
+  // Ограничение хранится отдельно от профиля: ученик не может снять его,
+  // изменив собственные данные. Читаем только свою строку под RLS.
+  useEffect(() => {
+    if (profile?.role !== 'student' || !profile.id) {
+      setSubmissionRestriction({ profileId: null, loading: false, message: null, error: false })
+      return
+    }
+
+    let cancelled = false
+    setSubmissionRestriction({ profileId: profile.id, loading: true, message: null, error: false })
+
+    void Promise.resolve(
+      (supabase as any)
+        .from('student_homework_submission_restrictions')
+        .select('message')
+        .eq('profile_id', profile.id)
+        .maybeSingle(),
+    ).then(({ data, error: restrictionError }: any) => {
+      if (cancelled) return
+      setSubmissionRestriction({
+        profileId: profile.id,
+        loading: false,
+        message: restrictionError ? null : (typeof data?.message === 'string' ? data.message : null),
+        error: !!restrictionError,
+      })
+    }, () => {
+      if (cancelled) return
+      setSubmissionRestriction({ profileId: profile.id, loading: false, message: null, error: true })
+    })
+
+    return () => { cancelled = true }
+  }, [profile?.id, profile?.role])
 
   // ДЗ и его файлы дублируются в ref-ах: обработчик может создать ДЗ и тут же
   // грузить в него файлы, не дожидаясь ре-рендера (иначе гонка со state).
@@ -585,9 +630,20 @@ export function useTopicHomework(topicId: string | null, options: {
     return (data ?? []) as NotifyTarget[]
   }, [])
 
+  const currentSubmissionRestriction = profile?.role === 'student'
+    && submissionRestriction.profileId === profile.id
+    ? submissionRestriction
+    : { profileId: profile?.role === 'student' ? profile.id : null, loading: profile?.role === 'student', message: null, error: false }
+
   return {
     homework, files, attempts, attemptFiles, reviews, studentNames,
-    loading, error, reload,
+    loading: loading || currentSubmissionRestriction.loading,
+    submissionRestriction: {
+      loading: currentSubmissionRestriction.loading,
+      message: currentSubmissionRestriction.message,
+      error: currentSubmissionRestriction.error,
+    },
+    error, reload,
     createHomework, updateHomework, uploadHomeworkFile, deleteHomeworkFile,
     ...(preview
       ? PREVIEW_STUDENT_ACTIONS
