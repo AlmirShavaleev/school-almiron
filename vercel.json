@@ -1,8 +1,9 @@
 {
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "git": { "deploymentEnabled": { "feature/student-pwa": false } },
   "rewrites": [
-    { "source": "/((?!assets/).*)", "destination": "/index.html" }
+    { "source": "/((?!assets/|brand/|manifest\\.json$|sw\\.js$).*)", "destination": "/index.html" }
   ],
   "headers": [
     {

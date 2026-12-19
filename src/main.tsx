@@ -11,6 +11,16 @@ import { installCatalogMathObserver } from './lib/katexLoader'
 import { stripBustParam } from './lib/lazyPage'
 import { configureReadCache } from './lib/perf/readCoalesce'
 import { useAuthStore } from './store/authStore'
+import { listenForInstall } from './lib/pwaInstall'
+
+listenForInstall()
+if (import.meta.env.PROD && window.isSecureContext && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {
+      // Storage may be disabled. The online application still works.
+    })
+  }, { once: true })
+}
 
 // 15.11: ученику одинаковые чтения 5 с отдаются из памяти (у персонала —
 // realtime, ему только объединение одновременных запросов).

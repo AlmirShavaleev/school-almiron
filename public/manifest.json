@@ -1,0 +1,17 @@
+{
+  "id": "/",
+  "name": "Альмирон",
+  "short_name": "Альмирон",
+  "description": "Уроки и домашние задания в личном кабинете ученика",
+  "lang": "ru",
+  "start_url": "/student",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#e6efff",
+  "background_color": "#f3f5fb",
+  "icons": [
+    { "src": "/brand/almiron-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/almiron-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/almiron-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

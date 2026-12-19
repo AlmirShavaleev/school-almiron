@@ -6,6 +6,7 @@ import { useStudentDashboard } from '@/hooks/useStudentDashboard'
 import { useStudentHomeCourses } from '@/hooks/useStudentHomeCourses'
 import { useMyMockExams } from '@/hooks/useMyMockExams'
 import { MockExamAlert } from '@/components/student/MockExamAlert'
+import { InstallAppCard } from '@/components/student/InstallAppCard'
 import { useStudentActivity } from '@/hooks/useStudentActivity'
 import { StudentWorkPlanHome } from '@/components/workPlans/StudentWorkPlan'
 import { examCountdown } from '@/lib/examCountdown'
@@ -171,6 +172,7 @@ export function StudentDashboard() {
       {/* §290-B: плашка пробного/доступа; §289: «Пройдите диагностику» */}
       {path.data && <SubscriptionPathCard subscriptions={path.data.subscriptions} showContinue={false} />}
       <DiagnosticHomeCard onboarding={path.data?.onboarding} />
+      {profile?.role === 'student' && <InstallAppCard key={profile.id} profileId={profile.id} />}
 
       {!hasCourses && (
         <p className="stu-card p-5 text-[15px]" data-testid="home-no-courses">

@@ -13,6 +13,7 @@ import { TelegramLinkWaiting } from '@/components/shared/TelegramLinkWaiting'
 import { StudentReminderPrefs } from '@/components/student/StudentReminderPrefs'
 import { StudentNotificationsTab } from '@/components/student/settings/StudentNotificationsTab'
 import { StudentGoalsTab } from '@/components/student/settings/StudentGoalsTab'
+import { InstallAppCard } from '@/components/student/InstallAppCard'
 import { ROLE_LABELS } from '@/utils/format'
 import { cn } from '@/utils/cn'
 
@@ -86,6 +87,9 @@ export function SettingsPage() {
         ))}
       </div>
 
+      {tab === 'profile' && profile.role === 'student' && (
+        <InstallAppCard key={profile.id} profileId={profile.id} settings />
+      )}
       {tab === 'profile'       && <ProfileTab       profile={profile} setProfile={setProfile} />}
       {/* Ученику — только то, что реально отправляется, по группам (письмо 16.10). */}
       {tab === 'notifications' && (profile.role === 'student'
