@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import {
-  X, FileText, Link, Upload, Loader2, Check, Trash2,
+  X, FileText, Link, Loader2, Check,
   BookOpen, ClipboardList, Video, Lightbulb, GraduationCap, BookMarked,
   Calendar, Clock, Lock, BarChart3, ListChecks,
 } from 'lucide-react'
@@ -25,18 +25,10 @@ import { TopicAutocheckEditor } from '@/components/courseProgram/TopicAutocheckE
 import { LESSON_FORMAT_HINT, LESSON_FORMAT_LABEL, hasAutocheckHomework, normalizeLessonFormat, type LessonFormat } from '@/lib/autocheck'
 import { TOPIC_KINDS, TOPIC_KIND_HINT, TOPIC_KIND_LABEL, isTimedKind, normalizeTopicKind, type TopicKind } from '@/lib/timedWork'
 import {
-  MATERIAL_FILE_ACCEPT, isMaterialSection,
+  isMaterialSection,
   TOPIC_SECTION_ORDER, isTopicSectionVisible, sectionLabel,
-  type TopicMaterialSection, type TopicSection,
+  type TopicSection,
 } from '@/lib/topicMaterialItems'
-import { SignedImage } from '@/components/ui/SignedImage'
-import { usePasteFiles } from '@/hooks/usePasteFiles'
-
-/** Картинка ли это — по расширению имени файла. */
-function isImageName(name: string | null): boolean {
-  const ext = (name?.includes('.') ? name.split('.').pop() ?? '' : '').toUpperCase()
-  return /^(PNG|JPG|JPEG|WEBP|GIF|HEIC|HEIF)$/.test(ext)
-}
 
 /**
  * Иконка карточки рубрики. Единственное, что осталось здесь своим: список
@@ -71,331 +63,32 @@ const SECTIONS: {
   label: string
   icon: React.ReactNode
   color: string
-  hasText: boolean
-  hasFile: boolean
-  textHint: string
 }[] = [
-  { type: 'notes', label: 'Конспект', icon: <BookMarked size={16} />, color: 'text-blue-600 bg-blue-50', hasText: true, hasFile: true, textHint: 'Краткий конспект темы, ключевые формулы, определения…' },
-  { type: 'theory', label: 'Теория', icon: <BookOpen size={16} />, color: 'text-purple-600 bg-purple-50', hasText: true, hasFile: true, textHint: 'Подробное теоретическое объяснение…' },
-  { type: 'tasks', label: 'Список задач', icon: <ClipboardList size={16} />, color: 'text-orange-600 bg-orange-50', hasText: false, hasFile: true, textHint: '' },
-  { type: 'homework', label: 'ДЗ', icon: <Lightbulb size={16} />, color: 'text-yellow-600 bg-yellow-50', hasText: true, hasFile: true, textHint: 'Условие домашнего задания…' },
-  { type: 'solution', label: 'Решение ДЗ', icon: <Check size={16} />, color: 'text-green-600 bg-green-50', hasText: false, hasFile: true, textHint: '' },
-  { type: 'video', label: 'Видео', icon: <Video size={16} />, color: 'text-red-600 bg-red-50', hasText: false, hasFile: false, textHint: '' },
-  { type: 'link', label: 'Ссылка', icon: <Link size={16} />, color: 'text-cyan-700 bg-cyan-50', hasText: false, hasFile: false, textHint: '' },
+  { type: 'notes', label: 'Конспект', icon: <BookMarked size={16} />, color: 'text-blue-600 bg-blue-50' },
+  { type: 'theory', label: 'Теория', icon: <BookOpen size={16} />, color: 'text-purple-600 bg-purple-50' },
+  { type: 'tasks', label: 'Список задач', icon: <ClipboardList size={16} />, color: 'text-orange-600 bg-orange-50' },
+  { type: 'homework', label: 'ДЗ', icon: <Lightbulb size={16} />, color: 'text-yellow-600 bg-yellow-50' },
+  { type: 'solution', label: 'Решение ДЗ', icon: <Check size={16} />, color: 'text-green-600 bg-green-50' },
+  { type: 'video', label: 'Видео', icon: <Video size={16} />, color: 'text-red-600 bg-red-50' },
+  { type: 'link', label: 'Ссылка', icon: <Link size={16} />, color: 'text-cyan-700 bg-cyan-50' },
 ]
 
-function SectionEditor({
-  section,
-  canEdit,
-  material,
-  onSave,
-  onUpload,
-  onDelete,
-  onCreateLink,
-}: {
-  section: typeof SECTIONS[0]
-  canEdit: boolean
-  material?: { content: string | null; file_url: string | null; link_url: string | null; link_meta?: { title: string; url: string } | null }
-  onSave: (type: MaterialType, patch: any) => Promise<void>
-  onUpload: (type: MaterialType, file: File) => Promise<string>
-  onDelete: (type: MaterialType) => Promise<void>
-  onCreateLink: (title: string, url: string) => Promise<void>
-}) {
-  const [text, setText] = useState(material?.content || '')
-  const [link, setLink] = useState(material?.link_url || material?.link_meta?.url || '')
-  const [linkTitle, setLinkTitle] = useState(material?.link_meta?.title || '')
-  const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
-  const [fileErr, setFileErr] = useState('')
-  const [uploading, setUploading] = useState(false)
-  const fileRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    setText(material?.content || '')
-    setLink(material?.link_url || material?.link_meta?.url || '')
-    setLinkTitle(material?.link_meta?.title || '')
-  }, [material?.content, material?.link_url, material?.link_meta?.title, material?.link_meta?.url])
-
-  async function handleSaveText() {
-    if (!canEdit) return
-    setSaving(true)
-    try {
-      await onSave(section.type, {
-        content: text.trim() || null,
-        link_url: link.trim() || null,
-      })
-      setSaved(true)
-      setTimeout(() => setSaved(false), 2500)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function handleSaveLink() {
-    if (!canEdit) return
-    setSaving(true)
-    try {
-      await onCreateLink(linkTitle, link)
-      setSaved(true)
-      setTimeout(() => setSaved(false), 2500)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  // Скриншот из буфера (Ctrl+V). Материал здесь один на рубрику, поэтому из
-  // вставки берём первую картинку — как и при выборе файла через диалог.
-  //
-  // Сквозная нумерация (§99) тут не нужна и не заводится: список из одного
-  // места, новая вставка ЗАМЕНЯЕТ прежний файл, а не встаёт рядом — двух
-  // «скриншот-1» в одном списке не бывает. Путь в Storage всё равно с меткой
-  // времени, так что и файлы не перетираются.
-  usePasteFiles(files => { if (files[0]) void uploadOne(files[0]) }, canEdit && !uploading)
-
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (!file) return
-    await uploadOne(file)
-  }
-
-  async function uploadOne(file: File) {
-    if (!canEdit) return
-    if (file.size > 50 * 1024 * 1024) {
-      setFileErr('Файл слишком большой (макс. 50 МБ)')
-      return
-    }
-    setFileErr('')
-    setUploading(true)
-    try {
-      const url = await onUpload(section.type, file)
-      await onSave(section.type, { file_url: url })
-    } catch (e: any) {
-      setFileErr(e.message)
-    } finally {
-      setUploading(false)
-      if (fileRef.current) fileRef.current.value = ''
-    }
-  }
-
-  const fileName = material?.file_url
-    ? decodeURIComponent(material.file_url.split('/').pop() || 'Файл').split('?')[0]
-    : null
-
-  const isVideo = section.type === 'video'
-  const isLink = section.type === 'link'
-  const ytEmbed = getYouTubeEmbed(link)
-
-  return (
-    <div className="space-y-4">
-      {!canEdit && (
-        <div className="space-y-4">
-          {section.hasText && text && (
-            <div className="text-sm text-gray-700 bg-gray-50 rounded-xl p-4 whitespace-pre-wrap leading-relaxed">
-              {text}
-            </div>
-          )}
-
-          {section.hasFile && material?.file_url && (
-            isImageName(fileName) ? (
-              // Картинку показываем, а не предлагаем открыть файлом — то же
-              // решение, что и в новых материалах темы (TopicMaterialItems).
-              <SignedFileLink
-                bucket="course-materials"
-                url={material.file_url}
-                title="Открыть изображение в полном размере"
-                className="block overflow-hidden rounded-xl border border-gray-200 transition-colors hover:border-primary-300"
-              >
-                <SignedImage
-                  bucket="course-materials"
-                  path={material.file_url}
-                  alt={fileName || 'Материал темы'}
-                  className="max-h-[420px] w-full bg-gray-50 object-contain"
-                />
-              </SignedFileLink>
-            ) : (
-              <SignedFileLink
-                bucket="course-materials"
-                url={material.file_url}
-                className="flex items-center gap-3 p-3 bg-blue-50 border border-blue-200 rounded-xl hover:bg-blue-100 transition-colors"
-              >
-                {getMaterialFileIcon(material.file_url)}
-                <span className="text-sm text-blue-700 truncate">{fileName || 'Открыть файл'}</span>
-              </SignedFileLink>
-            )
-          )}
-
-          {!isVideo && !isLink && link && (
-            <a href={link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-primary-600 hover:underline">
-              <Link size={13} />{link}
-            </a>
-          )}
-
-          {isLink && material?.link_meta && (
-            <a href={material.link_meta.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-3 p-3 bg-cyan-50 border border-cyan-200 rounded-xl hover:bg-cyan-100 transition-colors">
-              <Link size={18} className="text-cyan-600 shrink-0" />
-              <div className="min-w-0">
-                <div className="text-sm text-cyan-800 font-medium truncate">{material.link_meta.title}</div>
-                <div className="text-xs text-cyan-600 truncate">{material.link_meta.url}</div>
-              </div>
-            </a>
-          )}
-
-          {isVideo && link && (
-            ytEmbed ? (
-              <div className="rounded-xl overflow-hidden aspect-video bg-black">
-                <iframe
-                  src={ytEmbed}
-                  className="w-full h-full"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                  allowFullScreen
-                />
-              </div>
-            ) : (
-              <a href={link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-primary-600 hover:underline">
-                <Link size={13} />{link}
-              </a>
-            )
-          )}
-
-          {!text && !material?.file_url && !link && !material?.link_meta && (
-            <div className="text-sm text-gray-400 italic text-center py-6">Материал ещё не добавлен</div>
-          )}
-        </div>
-      )}
-
-      {canEdit && (
-        <div className="space-y-4">
-          {isVideo && (
-            <div>
-              <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-1.5 flex items-center gap-1">
-                <Link size={11} />Ссылка на видео (YouTube / Vimeo / RuTube)
-              </label>
-              <input
-                type="url"
-                value={link}
-                onChange={e => setLink(e.target.value)}
-                placeholder="https://youtu.be/..."
-                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
-              />
-              {ytEmbed && (
-                <div className="mt-3 rounded-xl overflow-hidden aspect-video bg-black">
-                  <iframe
-                    src={ytEmbed}
-                    className="w-full h-full"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    allowFullScreen
-                  />
-                </div>
-              )}
-            </div>
-          )}
-
-          {isLink && (
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-1.5">Название ссылки</label>
-                <input
-                  type="text"
-                  value={linkTitle}
-                  onChange={e => setLinkTitle(e.target.value)}
-                  placeholder="Например: Формулы по кинематике"
-                  className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-1.5 flex items-center gap-1">
-                  <Link size={11} />URL
-                </label>
-                <input
-                  type="url"
-                  value={link}
-                  onChange={e => setLink(e.target.value)}
-                  placeholder="https://example.com/material"
-                  className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
-                />
-              </div>
-              {material?.link_meta && (
-                <div className="flex items-center gap-3 p-4 bg-cyan-50 border border-cyan-200 rounded-xl">
-                  <Link size={18} className="text-cyan-600 shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm font-medium text-cyan-800 truncate">{material.link_meta.title}</div>
-                    <div className="text-xs text-cyan-600 truncate">{material.link_meta.url}</div>
-                  </div>
-                  <button onClick={() => onDelete(section.type)} className="text-cyan-300 hover:text-red-500 transition-colors shrink-0 p-1">
-                    <Trash2 size={16} />
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {!isVideo && !isLink && section.hasFile && (
-            <div>
-              {material?.file_url ? (
-                <div className="flex items-center gap-3 p-4 bg-gray-50 border border-gray-200 rounded-xl">
-                  {getMaterialFileIcon(material.file_url)}
-                  <SignedFileLink bucket="course-materials" url={material.file_url} className="flex-1 text-sm text-primary-600 hover:underline truncate">
-                    {fileName || 'Открыть файл'}
-                  </SignedFileLink>
-                  <button onClick={() => onDelete(section.type)} className="text-gray-300 hover:text-red-500 transition-colors shrink-0 p-1">
-                    <Trash2 size={16} />
-                  </button>
-                </div>
-              ) : (
-                <button
-                  onClick={() => fileRef.current?.click()}
-                  disabled={uploading}
-                  className="w-full flex flex-col items-center justify-center gap-2 py-10 border-2 border-dashed border-gray-200 rounded-xl text-gray-400 hover:border-primary-300 hover:text-primary-500 transition-colors"
-                >
-                  {uploading ? (
-                    <><Loader2 size={22} className="animate-spin" /><span className="text-sm">Загрузка…</span></>
-                  ) : (
-                    <><Upload size={22} /><span className="text-sm font-medium">Прикрепить файл</span><span className="text-xs">PDF, DOCX, PPTX, изображение · до 50 МБ</span></>
-                  )}
-                </button>
-              )}
-              <input ref={fileRef} type="file" className="hidden" accept={MATERIAL_FILE_ACCEPT} onChange={handleFileChange} />
-              {fileErr && <p className="text-xs text-red-500 mt-1">{fileErr}</p>}
-            </div>
-          )}
-        </div>
-      )}
-
-      {canEdit && (isVideo || isLink) && (
-        <div className="flex items-center gap-3 pt-1">
-          <Button size="sm" onClick={isLink ? handleSaveLink : handleSaveText} loading={saving}>
-            Сохранить ссылку
-          </Button>
-          {saved && (
-            <span className="text-xs text-green-600 font-medium flex items-center gap-1">
-              <Check size={13} />Сохранено
-            </span>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
 function StudentView({
-  materials,
-  loading,
+  topicId,
   lessonDate,
   hwDeadline,
   hwStatus,
   hwScore,
   hwMax,
 }: {
-  materials: ReturnType<typeof import('@/hooks/useTopicMaterials').useTopicMaterials>['materials']
-  loading: boolean
-  topicTitle: string
-  moduleTitle: string
+  topicId: string | null
   lessonDate?: string | null
   hwDeadline?: string | null
   hwStatus?: string | null
   hwScore?: number | null
   hwMax?: number | null
 }) {
+  const { materials, loading } = useTopicMaterials(topicId)
   const solutionLocked = hwStatus !== 'checked'
   const videoMat = materials.video
   const videoLink = videoMat?.link_url || ''
@@ -559,7 +252,6 @@ interface Props {
 export function TopicMaterialsModal({ open, onClose, topicId, topicTitle, moduleTitle, availableFrom = null, isOpen = null, egeTaskNumbers = null, onSaveTopicMeta, onOpenUntilHere, lessonDate, hwDeadline, hwStatus, hwScore, hwMax, initialTile = null, kind = null, lessonFormat = null, isTemplate = false }: Props) {
   const profile = useAuthStore(s => s.profile)
   const canEdit = !!profile?.role && ['admin', 'owner', 'teacher'].includes(profile.role)
-  const [activeTab, setActiveTab] = useState<MaterialType>('notes')
   const [dateVal, setDateVal] = useState(availableFrom || '')
   const [savingDate, setSavingDate] = useState(false)
   // §216. Номера заданий ЕГЭ. Держим строкой, а не массивом: человек печатает
@@ -581,8 +273,6 @@ export function TopicMaterialsModal({ open, onClose, topicId, topicTitle, module
   const [titleVal, setTitleVal] = useState(topicTitle)
   const [titleError, setTitleError] = useState<string | null>(null)
   const [savingTitle, setSavingTitle] = useState(false)
-  const { materials, loading, saveMaterial, uploadFile, createLinkMaterial, deleteMaterial } = useTopicMaterials(open ? topicId : null)
-
   // Новые хуки для новой системы материалов
   const { materials: newMaterials } = useTopicMaterialItems(open && canEdit && topicId ? topicId : null)
   const { assignment } = useTopicTestAssignment(open && canEdit && topicId ? topicId : null)
@@ -645,8 +335,6 @@ export function TopicMaterialsModal({ open, onClose, topicId, topicTitle, module
     : dateAutomation
       ? 'Открытием управляет дата'
       : 'Решает тумблер. Поставьте дату — тема откроется по ней'
-
-  const activeSection = SECTIONS.find(s => s.type === activeTab)!
 
   /**
    * Ошибку сохранения показываем тостом, а не роняем обещание: у всех трёх
@@ -959,7 +647,7 @@ export function TopicMaterialsModal({ open, onClose, topicId, topicTitle, module
 
         {!canEdit && (
           <div className="flex-1 overflow-y-auto">
-            <StudentView materials={materials} loading={loading} topicTitle={topicTitle} moduleTitle={moduleTitle} lessonDate={lessonDate} hwDeadline={hwDeadline} hwStatus={hwStatus} hwScore={hwScore} hwMax={hwMax} />
+            <StudentView key={topicId} topicId={topicId} lessonDate={lessonDate} hwDeadline={hwDeadline} hwStatus={hwStatus} hwScore={hwScore} hwMax={hwMax} />
           </div>
         )}
 

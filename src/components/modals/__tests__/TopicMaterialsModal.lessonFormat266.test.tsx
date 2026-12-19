@@ -46,7 +46,7 @@ vi.mock('@/lib/supabase', () => ({
   },
 }))
 vi.mock('@/hooks/useTopicMaterials', () => ({
-  useTopicMaterials: () => ({ materials: [], loading: false, saveMaterial: vi.fn(), uploadFile: vi.fn(), createLinkMaterial: vi.fn(), deleteMaterial: vi.fn() }),
+  useTopicMaterials: () => ({ materials: [], loading: false }),
 }))
 vi.mock('@/hooks/useTopicMaterialItems', () => ({
   useTopicMaterialItems: () => ({ materials: [], loading: false, error: null, reload: vi.fn(), uploadMaterialFile: vi.fn(), addMaterial: vi.fn(), deleteMaterial: vi.fn(), toggleVisibility: vi.fn(), moveMaterial: vi.fn() }),

@@ -13,12 +13,15 @@ const materials: TopicMaterial[] = []
 const uploadMaterialFile = vi.fn()
 const addMaterial = vi.fn()
 
-vi.mock('@/hooks/useTopicMaterials', () => ({
-  useTopicMaterials: () => ({
-    materials: [], loading: false,
-    saveMaterial: vi.fn(), uploadFile: vi.fn(), createLinkMaterial: vi.fn(), deleteMaterial: vi.fn(),
-  }),
-}))
+const readMaterials = vi.hoisted(() => vi.fn(() => ({
+  materials: {
+    notes: { content: 'Текст урока' },
+    solution: { content: 'Ответ к заданию' },
+    link: { link_meta: { title: 'Внешняя ссылка', url: 'https://example.org/lesson' } },
+  },
+  loading: false,
+})))
+vi.mock('@/hooks/useTopicMaterials', () => ({ useTopicMaterials: readMaterials }))
 vi.mock('@/hooks/useTopicMaterialItems', () => ({
   useTopicMaterialItems: () => ({
     materials, loading: false, error: null, reload: vi.fn(),
@@ -80,12 +83,34 @@ function pasteScreenshot() {
 
 describe('Карточки рубрик в окне темы (§100)', () => {
   beforeEach(() => {
+    readMaterials.mockClear()
     materials.length = 0
     uploadMaterialFile.mockReset().mockResolvedValue({
       storagePath: `${TOPIC}/1_p.png`, fileName: 'скриншот-1.png', mimeType: 'image/png', sizeBytes: 8,
     })
     addMaterial.mockReset().mockResolvedValue(undefined)
     useAuthStore.setState({ profile: { id: 'u1', role: 'teacher' } as any })
+  })
+
+  it('редактор преподавателя не запрашивает материалы старого формата', () => {
+    renderModal()
+    expect(screen.getByTestId('topic-tile-theory')).toBeInTheDocument()
+    expect(readMaterials).not.toHaveBeenCalled()
+  })
+
+  it('ученик видит конспект и ссылку, а решение открывается после проверки', () => {
+    useAuthStore.setState({ profile: { ...useAuthStore.getState().profile!, id: 's1', role: 'student' } })
+    const props = { open: true, onClose: vi.fn(), topicId: TOPIC, topicTitle: 'Тема', moduleTitle: 'Модуль' }
+    const { rerender } = render(<TopicMaterialsModal {...props} hwStatus="submitted" />)
+    expect(readMaterials).toHaveBeenCalledWith(TOPIC)
+    fireEvent.click(screen.getByText('Конспект'))
+    expect(screen.getByText('Текст урока')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Внешняя ссылка/ })).toHaveAttribute('href', 'https://example.org/lesson')
+    expect(screen.getByText('Станет доступно после проверки ДЗ')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Решение ДЗ' })).not.toBeInTheDocument()
+    rerender(<TopicMaterialsModal {...props} hwStatus="checked" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Решение ДЗ' }))
+    expect(screen.getByText('Ответ к заданию')).toBeInTheDocument()
   })
 
   /*
