@@ -25,6 +25,8 @@ describe('useCatalogTopicTasks', () => {
       completed: i % 3 === 0 ? [{ task_id: `task-${i}` }] : [],
     }))
     const bodyRequests: string[][] = []
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
     const filters: [string, unknown][] = []
     mocks.texts.mockImplementation(async () => new Map())
     mocks.from.mockImplementation((table: string) => ({
@@ -47,6 +49,7 @@ describe('useCatalogTopicTasks', () => {
               expect(columns).toContain('completed:catalog_task_attempts(task_id)')
               return { data: [...index].reverse().map(task => ({ task })), error: null }
             }
+            await pending
             return { data: selectedIds.map(id => ({ id, statement_html: 'условие' })), error: null }
           },
         }
@@ -62,6 +65,10 @@ describe('useCatalogTopicTasks', () => {
       wrapper, initialProps: options,
     })
 
+    // Практика доступна для той же порции ещё до получения условий.
+    await waitFor(() => expect(result.current.visibleIds).toEqual(index.slice(0, 25).map(task => task.id)))
+    expect(result.current.tasks).toHaveLength(0)
+    await act(async () => { release() })
     await waitFor(() => expect(result.current.tasks).toHaveLength(25))
     expect(bodyRequests).toEqual([index.slice(0, 25).map(task => task.id)])
     expect(result.current.totalCount).toBe(78)
@@ -81,6 +88,7 @@ describe('useCatalogTopicTasks', () => {
     expect(result.current.filteredCount).toBe(26)
     const done = index.filter(task => task.completed.length).slice(0, 25)
     expect(result.current.tasks.map(task => task.id)).toEqual(done.map(task => task.id))
+    expect(result.current.visibleIds).toEqual(done.map(task => task.id))
     expect(bodyRequests[2]).toEqual(done.filter(task => task.position >= 50).map(task => task.id))
     expect(mocks.texts.mock.calls.map(([ids]) => ids)).toEqual(bodyRequests)
 

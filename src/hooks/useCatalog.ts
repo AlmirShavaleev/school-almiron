@@ -492,7 +492,7 @@ async function loadPhysicsTopicSections(_userId: string): Promise<{
   totalTaskCount: number
   totalCompletedCount: number
 }> {
-  const { data: allTopics, error: topicsError } = await fetchCatalogTopicsWithPublishedFallback(includePublishedFilter => {
+  const topicsRead = fetchCatalogTopicsWithPublishedFallback(includePublishedFilter => {
     let query = db
       .from('catalog_topics')
       .select('*')
@@ -504,6 +504,9 @@ async function loadPhysicsTopicSections(_userId: string): Promise<{
     if (includePublishedFilter) query = query.eq('is_published', true)
     return query
   })
+  const [{ data: allTopics, error: topicsError }, sectionCounts] = await Promise.all([
+    topicsRead, fetchPhysicsSectionCounts(),
+  ])
   if (topicsError) throw new Error(topicsError.message ?? 'Не удалось загрузить каталог')
 
   const topics = (allTopics ?? []) as CatalogTopic[]
@@ -532,7 +535,6 @@ async function loadPhysicsTopicSections(_userId: string): Promise<{
   }
 
   const leafTopicIds = new Set(leafTopics.map(topic => topic.id))
-  const sectionCounts = await fetchPhysicsSectionCounts()
   const taskCountByTopic: Record<string, number> = {}
   const doneByTopic: Record<string, number> = {}
   for (const topicId of leafTopicIds) {
@@ -585,7 +587,7 @@ async function loadPhysicsSectionTopics(sectionId: string, _userId: string): Pro
     ? Number(sectionId.replace('physics-topics-section-', ''))
     : null
 
-  const { data: topicsData, error: topicsError } = await fetchCatalogTopicsWithPublishedFallback(includePublishedFilter => {
+  const topicsRead = fetchCatalogTopicsWithPublishedFallback(includePublishedFilter => {
     let query = db
       .from('catalog_topics')
       .select('*')
@@ -595,6 +597,9 @@ async function loadPhysicsSectionTopics(sectionId: string, _userId: string): Pro
     if (includePublishedFilter) query = query.eq('is_published', true)
     return query
   })
+  const [{ data: topicsData, error: topicsError }, counts] = await Promise.all([
+    topicsRead, fetchPhysicsTopicCounts(),
+  ])
   if (topicsError) throw new Error(topicsError.message ?? 'Не удалось загрузить каталог')
 
   const typedTopics = (topicsData ?? []) as CatalogTopic[]
@@ -613,7 +618,6 @@ async function loadPhysicsSectionTopics(sectionId: string, _userId: string): Pro
   if (filteredTopics.length === 0) return []
 
   const topicIds = new Set(filteredTopics.map(topic => topic.id))
-  const counts = await fetchPhysicsTopicCounts()
   const taskCountByTopic: Record<string, number> = {}
   const doneByTopic: Record<string, number> = {}
   for (const topicId of topicIds) {
@@ -1339,8 +1343,9 @@ export function useCatalogTopicTasks(topicId: string | undefined, options: Topic
     if ((filter === 'done' && !task.done) || (filter === 'todo' && task.done)) return false
     return !difficulties.size || (task.difficulty != null && difficulties.has(task.difficulty))
   }), [index.data, filter, difficulties])
-  const visible = filtered.slice(0, visibleCount)
-  const idsByPage = chunk(visible.map(task => task.id), pageSize)
+  const visible = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
+  const visibleIds = useMemo(() => visible.map(task => task.id), [visible])
+  const idsByPage = useMemo(() => chunk(visibleIds, pageSize), [visibleIds, pageSize])
   const scope = ['catalog-topic-task-page', userId, profile?.role, retryKey, topicId, view] as const
   const pages = useQueries({
     queries: idsByPage.map(ids => ({
@@ -1358,7 +1363,7 @@ export function useCatalogTopicTasks(topicId: string | undefined, options: Topic
   })
   const error = index.error ?? pages.find(page => page.error)?.error
   return {
-    tasks,
+    tasks, visibleIds,
     loading: index.isLoading || Boolean(pages[0]?.isLoading),
     loadingMore: Boolean(pages.slice(1).some(page => page.isLoading)),
     error: error instanceof Error ? error.message : null,

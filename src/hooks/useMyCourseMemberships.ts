@@ -28,7 +28,7 @@ export interface MyCourseMembership {
  * not student_courses: that table is legacy and isn't populated by the group-based onboarding/
  * distribution flow, which is why the old CourseSelector showed nothing for these students.
  */
-export function useMyCourseMemberships() {
+export function useMyCourseMemberships(enabled = true) {
   const [courses, setCourses] = useState<MyCourseMembership[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -36,6 +36,7 @@ export function useMyCourseMemberships() {
   const reload = useCallback(() => setTick(t => t + 1), [])
 
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     setLoading(true)
     setError(null)
@@ -96,7 +97,7 @@ export function useMyCourseMemberships() {
 
     load()
     return () => { cancelled = true }
-  }, [tick])
+  }, [tick, enabled])
 
   return { courses, loading, error, reload }
 }

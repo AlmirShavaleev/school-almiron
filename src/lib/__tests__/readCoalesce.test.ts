@@ -24,6 +24,15 @@ beforeEach(() => {
 })
 
 describe('coalesceReads', () => {
+  it('не сохраняет вложенные статусы ДЗ на срок кэша справочника', async () => {
+    const base = vi.fn(async () => new Response('[]'))
+    const read = coalesceReads(base, now)
+    const url = BASE + '/rest/v1/topic_homework?select=id%2Ctopic_homework_attempts%28status%29'
+    await Promise.all([read(url), read(url)])
+    await read(url)
+    expect(base).toHaveBeenCalledTimes(2)
+  })
+
   it('одновременные одинаковые GET — один запрос, каждый получает свой читаемый ответ', async () => {
     const d = deferred()
     const base = vi.fn(() => d.promise)

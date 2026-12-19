@@ -46,7 +46,7 @@ export function TopicLessonEvents({ who, courseId, groupId, refreshKey }: {
   groupId: string
   refreshKey: string
 }) {
-  const program = useStudentCourseProgram(groupId)
+  const program = useStudentCourseProgram(groupId, 'events')
   const { reload } = program
   const [seenKey, setSeenKey] = useState(refreshKey)
   useEffect(() => {

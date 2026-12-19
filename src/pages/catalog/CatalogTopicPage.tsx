@@ -60,7 +60,7 @@ export function CatalogTopicPage() {
   if (pagination.key !== pageKey) setPagination({ key: pageKey, count: PAGE_SIZE })
   const visibleCount = pagination.key === pageKey ? pagination.count : PAGE_SIZE
   const {
-    tasks: visibleTasks, totalCount, doneCount, filteredCount, loading, loadingMore, error,
+    tasks: visibleTasks, visibleIds, totalCount, doneCount, filteredCount, loading, loadingMore, error,
     syncCompletion,
   } = useCatalogTopicTasks(sectionLocked ? undefined : topicId, {
     view, retryKey, filter, difficulties: difficultyFilter, pageSize: PAGE_SIZE, visibleCount,
@@ -69,8 +69,10 @@ export function CatalogTopicPage() {
 
   // §256. Ученик проверяет ответ прямо в карточке; персоналу — как прежде.
   const isStudent = profile?.role === 'student'
-  const practiceIds = useMemo(() => visibleTasks.slice(0, PRACTICE_IDS_MAX).map(t => t.id), [visibleTasks])
-  const practice = useCatalogPractice(practiceIds, isStudent && !loading && !sectionLocked)
+  // Индекс уже отфильтрован по RLS и выбранной странице. Состояние практики
+  // можно читать одновременно с условиями, не дожидаясь их отрисовки.
+  const practiceIds = useMemo(() => visibleIds?.slice(0, PRACTICE_IDS_MAX) ?? [], [visibleIds])
+  const practice = useCatalogPractice(practiceIds, isStudent && !error && !sectionLocked)
   const practiceFor = (task: CatalogTask): TaskPracticeProps | undefined => (
     practice.state
       ? {
