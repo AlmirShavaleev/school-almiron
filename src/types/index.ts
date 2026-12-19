@@ -1,5 +1,4 @@
 export type UserRole = 'student' | 'teacher' | 'curator' | 'admin' | 'owner'
-export type HomeworkStatus = 'not_submitted' | 'submitted' | 'checked' | 'revision'
 export type LessonStatus = 'scheduled' | 'completed' | 'cancelled'
 export type PaymentStatus = 'pending' | 'paid' | 'overdue' | 'refunded'
 export type LeagueType = 'bronze' | 'silver' | 'gold' | 'platinum' | 'academic'
@@ -119,42 +118,6 @@ export interface Attendance {
   marked_at?: string
 }
 
-export interface Homework {
-  id: string
-  lesson_id?: string
-  group_id: string
-  topic_id?: string
-  title: string
-  description?: string
-  due_date: string
-  max_score: number
-  created_by: string
-  created_at: string
-  group?: Group
-  submission?: HomeworkSubmission
-}
-
-export interface HomeworkSubmission {
-  id: string
-  homework_id: string
-  student_id: string
-  status: HomeworkStatus
-  answer_text?: string
-  file_url?: string
-  homework_submission_files?: {
-    id?: string
-    storage_path: string
-    mime_type?: string | null
-    position: number
-    created_at?: string | null
-  }[]
-  score?: number
-  feedback?: string
-  submitted_at?: string
-  checked_at?: string
-  checked_by?: string
-}
-
 export interface MockExam {
   id: string
   title: string
@@ -199,12 +162,4 @@ export interface Notification {
   type: 'info' | 'warning' | 'success' | 'error'
   read: boolean
   created_at: string
-}
-
-export interface LeaderboardEntry {
-  student_id: string
-  full_name: string
-  xp_points: number
-  league: LeagueType
-  rank: number
 }

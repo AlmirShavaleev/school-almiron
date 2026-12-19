@@ -12,8 +12,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 vi.mock('@/hooks/useTopicMaterials', () => ({
   useTopicMaterials: () => ({
-    materials: [], loading: false,
-    saveMaterial: vi.fn(), uploadFile: vi.fn(), createLinkMaterial: vi.fn(), deleteMaterial: vi.fn(),
+    materials: [], loading: false
   }),
 }))
 vi.mock('@/hooks/useTopicMaterialItems', () => ({

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { ChevronDown, ChevronRight, Loader2, Users, AlertCircle } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
-import { ATTEMPT_STATUS_TONE, gradeScaleMax, type TopicHomeworkAttemptStatus } from '@/lib/topicHomework'
+import { gradeScaleMax, type TopicHomeworkAttemptStatus } from '@/lib/topicHomework'
 import { cn } from '@/utils/cn'
 import { toast } from '@/store/toastStore'
 import { homeworkIssueStatus, type HomeworkIssueState } from '@/lib/homeworkIssue'
@@ -368,7 +368,7 @@ export function CourseTopicHomeworkSection({ courseId, modules, refreshKey = 0, 
   }
 
   // Calculate statistics
-  const getTopicStats = (topicId: string, topicHomeworks: TopicHomework[]) => {
+  const getTopicStats = (topicHomeworks: TopicHomework[]) => {
     const stats = {
       accepted: 0,
       submitted: 0,
@@ -470,10 +470,6 @@ export function CourseTopicHomeworkSection({ courseId, modules, refreshKey = 0, 
 
       {/* Module sections */}
       {modules.map(module => {
-        const moduleTopicsWithHw = module.topics.filter(topic =>
-          homeworks.some(hw => hw.topic_id === topic.id),
-        )
-
         return (
           <div key={module.id} className="space-y-2">
             {/* Module header */}
@@ -487,7 +483,7 @@ export function CourseTopicHomeworkSection({ courseId, modules, refreshKey = 0, 
               const isExpanded = expandedTopics.has(topic.id)
               // §240. Проверочная / контрольная: колонка «Время» и «Открыть заново».
               const timedTopic = isTimedKind(topic.kind)
-              const stats = getTopicStats(topic.id, topicHomeworks)
+              const stats = getTopicStats(topicHomeworks)
               // §243. Выдано ли ДЗ — правилом сервера: тема открыта и есть файл
               // (у работы по времени файл не нужен).
               const issue = homeworkIssueStatus({
@@ -649,7 +645,6 @@ export function CourseTopicHomeworkSection({ courseId, modules, refreshKey = 0, 
 
                               const studentStatus = getStudentAttemptStatus(firstHw.id, student.studentId, attempts)
                               const attempt = getLatestAttempt(attempts, firstHw.id, student.studentId)
-                              const review = attempt ? getLatestReview(attempt) : null
                               const maxScore = gradeScaleMax(firstHw.grade_scale)
                               const personal = timedTopic
                                 ? personalWindows.find(w => w.homework_id === firstHw.id && w.student_id === student.studentId) ?? null

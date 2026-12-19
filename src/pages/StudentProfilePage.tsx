@@ -3,7 +3,7 @@ import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { StudentGoalsStaffBlock } from '@/components/student/StudentGoalsStaffBlock'
 import {
   ArrowLeft, Users,
-  Mail, Phone, Loader2, ChevronDown, ChevronUp, CreditCard, RefreshCw, AlertCircle,
+  Mail, Phone, Loader2, ChevronDown, ChevronUp,
 } from 'lucide-react'
 import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react'
 import { useStudentProfile } from '@/hooks/useStudentProfile'
@@ -16,40 +16,13 @@ import { StudentReportTab } from '@/components/report/StudentReportTab'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { cn } from '@/utils/cn'
-import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
 import { DistributeJoinRequestWizard, type DistributeGroupOption } from '@/components/students/DistributeJoinRequestWizard'
 import { enrollableGroups } from '@/lib/enrollmentTargets'
-import { Plus, BookOpen, Calendar } from 'lucide-react'
+import { Plus, BookOpen } from 'lucide-react'
 import { DiagnosticStaffBlock } from '@/components/student/DiagnosticStaffBlock'
 
 const WorkPlansTab = lazy(() => import('@/components/workPlans/StaffWorkPlans').then(m => ({ default: m.StaffWorkPlans })))
-
-// Кольцо посещаемости, бейдж статуса легаси-ДЗ и значок посещения удалены
-// вместе со своими блоками (см. комментарий у секции анализа ниже): все три
-// стояли на таблицах с нулём строк.
-
-// ─── Section toggle ───────────────────────────────────────────────────────────
-function Section({ title, count, children }: { title: string; count?: number; children: React.ReactNode }) {
-  const [open, setOpen] = useState(true)
-  return (
-    <Card className="p-0 overflow-hidden">
-      <button
-        onClick={() => setOpen(o => !o)}
-        className="w-full flex items-center justify-between px-5 py-4 hover:bg-gray-50 transition-colors"
-      >
-        <div className="flex items-center gap-2 font-semibold text-gray-900">
-          {title}
-          {count !== undefined && (
-            <span className="text-xs font-medium bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full">{count}</span>
-          )}
-        </div>
-        {open ? <ChevronUp size={16} className="text-gray-400" /> : <ChevronDown size={16} className="text-gray-400" />}
-      </button>
-      {open && <div className="border-t border-gray-100">{children}</div>}
-    </Card>
-  )
-}
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 export function StudentProfilePage() {

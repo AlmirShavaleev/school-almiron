@@ -1,23 +1,13 @@
 import { useState, useEffect } from 'react'
 import { fetchCourseGoalsSummary, weeklySummaryLabel } from '@/lib/studentGoals'
 import { Link } from 'react-router-dom'
-import { Loader2, Users, AlertCircle, MessageCircle, RefreshCw, Copy, CheckCircle2, Copy as CopyIcon, RotateCcw, Pencil, UserMinus, UserPlus, Check, X, Lock, Unlock } from 'lucide-react'
+import { Loader2, Users, AlertCircle, MessageCircle, RefreshCw, Copy as CopyIcon, RotateCcw, Pencil, UserMinus, UserPlus, Check, X, Lock, Unlock } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { cn } from '@/utils/cn'
 import { formatInviteCode } from '@/lib/studentInviteSession'
 import { toast } from '@/store/toastStore'
 import { ROLE_LABELS } from '@/store/staffModeStore'
 import { useMyTeachingScope } from '@/hooks/useMyTeachingScope'
-
-interface StudentInfo {
-  studentId: string
-  profileId: string
-  name: string
-  email: string
-  phone: string | null
-  groupName: string
-  enrolledAt: string | null
-}
 
 interface StudentRow {
   studentId: string
@@ -238,13 +228,10 @@ export function CourseStudentsSection({ courseId }: { courseId: string }) {
   // Course join link
   const [studentLink, setStudentLink] = useState<CourseJoinLink | null>(null)
   const [curatorLink, setCuratorLink] = useState<CourseJoinLink | null>(null)
-  const [linkLoading, setLinkLoading] = useState(false)
-  const [linkError, setLinkError] = useState<string | null>(null)
   const [copiedField, setCopiedField] = useState<string | null>(null)
 
   // Curators
   const [curators, setCurators] = useState<Curator[]>([])
-  const [loadingCurators, setLoadingCurators] = useState(false)
 
   // Назначение куратора: поиск по всей школе через definer-RPC. Куратором
   // можно сделать ЛЮБОЙ профиль, в том числе ученика чужого курса, — обычные
@@ -261,7 +248,6 @@ export function CourseStudentsSection({ courseId }: { courseId: string }) {
   // Editing state
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
-  const [editError, setEditError] = useState<string | null>(null)
   const [editLoading, setEditLoading] = useState(false)
   const [rpcError, setRpcError] = useState<string | null>(null)
 
@@ -475,7 +461,6 @@ export function CourseStudentsSection({ courseId }: { courseId: string }) {
     const link = role === 'student' ? studentLink : curatorLink
     if (!link) return
 
-    setLinkError(null)
     setRpcError(null)
 
     try {
@@ -517,7 +502,6 @@ export function CourseStudentsSection({ courseId }: { courseId: string }) {
       return
     }
 
-    setLinkError(null)
     setRpcError(null)
 
     try {
@@ -656,17 +640,12 @@ export function CourseStudentsSection({ courseId }: { courseId: string }) {
   async function handleStartEdit(studentId: string, currentName: string) {
     setEditingId(studentId)
     setEditName(currentName)
-    setEditError(null)
   }
 
   async function handleSaveRename(studentId: string) {
-    if (!editName.trim()) {
-      setEditError('Имя не может быть пустым')
-      return
-    }
+    if (!editName.trim()) return
 
     setEditLoading(true)
-    setEditError(null)
     setRpcError(null)
 
     try {
@@ -696,7 +675,6 @@ export function CourseStudentsSection({ courseId }: { courseId: string }) {
   function handleCancelEdit() {
     setEditingId(null)
     setEditName('')
-    setEditError(null)
   }
 
   // Handle remove
