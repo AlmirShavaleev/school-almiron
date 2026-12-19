@@ -42,10 +42,12 @@ export async function loadAutocheck(topicIds: string[], profileId: string | null
     const hwRows = (hwRes.data ?? []) as Array<{ id: string; topic_id: string }>
     if (hwRows.length === 0) return empty
     const acTopics = [...new Set(hwRows.map(h => h.topic_id))]
-    const tasksRes = await db.from('topic_autocheck_tasks').select('id, topic_id').in('topic_id', acTopics)
+    const [tasksRes, ansRes] = await Promise.all([
+      db.from('topic_autocheck_tasks').select('id, topic_id').in('topic_id', acTopics),
+      db.from('topic_autocheck_answers').select('task_id, is_correct').eq('profile_id', profileId).limit(AUTOCHECK_ANSWERS_ROW_CAP),
+    ])
     const tasks = (tasksRes.error ? [] : tasksRes.data ?? []) as Array<{ id: string; topic_id: string }>
     if (tasks.length === 0) return { hw: new Set(hwRows.map(h => h.id)), progress: autocheckLeft(tasks, []) }
-    const ansRes = await db.from('topic_autocheck_answers').select('task_id, is_correct').eq('profile_id', profileId).limit(AUTOCHECK_ANSWERS_ROW_CAP)
     if (ansRes.error) return empty
     const all = (ansRes.data ?? []) as Array<{ task_id: string; is_correct: boolean }>
     if (all.length >= AUTOCHECK_ANSWERS_ROW_CAP) return empty
@@ -110,7 +112,7 @@ export function useMyStudentId(enabled = true) {
  * корзинам, поэтому порядок «сначала срочное» одинаков в любом режиме, а
  * счётчики в переключателях считаются по неотфильтрованным строкам.
  */
-export function useMyTopicHomework(courseId: string | null = null) {
+export function useMyTopicHomework(courseId: string | null = null, countOnly = false) {
   const profileId = useAuthStore(s => s.profile?.id)
   const { studentId, loading: resolvingStudent } = useMyStudentId()
   const { journal, loading: loadingJournal, error, reload: reloadJournal } = useStudentTopicJournal(studentId)
@@ -118,7 +120,7 @@ export function useMyTopicHomework(courseId: string | null = null) {
     invalidateSharedAutocheckLoads([profileId ?? '', studentId ?? ''].join('|') + '|')
     reloadJournal()
   }, [profileId, studentId, reloadJournal])
-  const { courses, loading: loadingCourses } = useMyCourseMemberships()
+  const { courses, loading: loadingCourses } = useMyCourseMemberships(!countOnly)
 
   // Группа для ссылки — из членства, а не из зачислений: `useMyCourseMemberships`
   // выбрасывает курсы с `is_active = false`, и карточки ДЗ у ученика с
@@ -128,6 +130,7 @@ export function useMyTopicHomework(courseId: string | null = null) {
   const [loadingGroups, setLoadingGroups] = useState(true)
 
   useEffect(() => {
+    if (countOnly) return
     if (!studentId) { setGroupByCourseId(new Map()); setLoadingGroups(false); return }
     let cancelled = false
     setLoadingGroups(true)
@@ -137,7 +140,7 @@ export function useMyTopicHomework(courseId: string | null = null) {
       setLoadingGroups(false)
     })
     return () => { cancelled = true }
-  }, [studentId])
+  }, [studentId, countOnly])
 
   // Через useMemo, а не выражением: `?? []` каждый раз даёт новый массив, и
   // зависящие от него useMemo пересчитывались бы на каждый рендер.
@@ -178,6 +181,7 @@ export function useMyTopicHomework(courseId: string | null = null) {
   const [subjectByCourseId, setSubjectByCourseId] = useState<Map<string, string | null>>(new Map())
 
   useEffect(() => {
+    if (countOnly) return
     const ids = courseIdsKey ? courseIdsKey.split(',') : []
     if (ids.length === 0) { setSubjectByCourseId(new Map()); return }
     let cancelled = false
@@ -189,7 +193,7 @@ export function useMyTopicHomework(courseId: string | null = null) {
         setSubjectByCourseId(map)
       })
     return () => { cancelled = true }
-  }, [courseIdsKey])
+  }, [courseIdsKey, countOnly])
 
   const courseOptions = useMemo<HomeworkCourseOption[]>(
     // Предмет из прямого чтения перекрывает предмет из зачислений: цвет в
@@ -237,7 +241,7 @@ export function useMyTopicHomework(courseId: string | null = null) {
     // неактивной, а через мгновение стать ссылкой — мигание вместо перехода.
     /** Курсы «Мой курс» (уроки): остальные ДЗ — школьные группы, своей группой «Школа». */
     lessonCourseIds: lesson.filter.lessonIds,
-    loading: resolvingStudent || loadingJournal || loadingCourses || loadingGroups || !lesson.ready || !autocheckReady,
+    loading: resolvingStudent || loadingJournal || (!countOnly && (loadingCourses || loadingGroups)) || !lesson.ready || !autocheckReady,
     error,
     reload,
     /** Ученик не найден — например, персонал открыл страницу по прямой ссылке. */
@@ -251,7 +255,7 @@ export function useMyTopicHomework(courseId: string | null = null) {
  * открытых уроков, включая автопроверку, и школьные. null — ещё грузится.
  */
 export function useHomeworkToDoCount(): number | null {
-  const { buckets, loading, noStudentRecord } = useMyTopicHomework(null)
+  const { buckets, loading, noStudentRecord } = useMyTopicHomework(null, true)
   if (noStudentRecord) return 0
   return loading ? null : buckets.todo.length
 }

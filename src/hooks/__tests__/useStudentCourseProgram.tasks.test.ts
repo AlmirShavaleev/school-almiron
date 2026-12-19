@@ -17,6 +17,7 @@ let rpcFails = false
 let extraTopics: { id: string; order_index: number }[] = []
 const materialReads = vi.fn()
 const reviewReads = vi.fn()
+const reads = vi.fn()
 let withAttempts = false
 
 const TASK_ROWS = [
@@ -54,10 +55,25 @@ vi.mock('@/lib/supabase', () => ({
       return Promise.resolve({ data: null, error: null })
     },
     from: (table: string) => {
+      reads(table)
       if (table === 'topic_homework_reviews') reviewReads()
-      if (withAttempts && table === 'topic_homework') return chain([
-        { id: 'h1', topic_id: 'tp1' }, { id: 'h2', topic_id: 'tp2' },
-      ])
+      if (withAttempts && table === 'topic_homework') {
+        const hw = chain([{ id: 'h1', topic_id: 'tp1' }, { id: 'h2', topic_id: 'tp2' }])
+        hw.select = (fields: string) => {
+          if (!fields.includes('topic_homework_attempts(')) return hw
+          expect(fields).not.toContain('!inner')
+          const nested = chain(['accepted', 'submitted'].map((status, i) => ({
+            id: 'h' + (i + 1), topic_id: 'tp' + (i + 1),
+            topic_homework_attempts: [{ homework_id: 'h' + (i + 1), status, attempt_number: 1 }],
+          })))
+          nested.eq = (key: string, value: string) => {
+            expect([key, value]).toEqual(['topic_homework_attempts.student_id', 'st-1'])
+            return nested
+          }
+          return nested
+        }
+        return hw
+      }
       if (withAttempts && table === 'topic_homework_attempts') {
         const verified = chain([
           { id: 'a1', homework_id: 'h1', status: 'accepted', attempt_number: 1, topic_homework_reviews: [
@@ -110,6 +126,7 @@ const topicsOf = (modules: { topics: { id: string; tasks_total: number; tasks_cl
 beforeEach(() => {
   withAttempts = false
   reviewReads.mockClear()
+  reads.mockClear()
   extraTopics = []
   materialReads.mockClear()
   rpcCalls.length = 0
@@ -127,6 +144,19 @@ describe('материалы и проверки программы курса',
     expect(second).toMatchObject({ hw_score: null, hw_comment: null, hw_status: 'submitted' })
     expect(reviewReads).not.toHaveBeenCalled()
   })
+  it('для уведомления загружает статусы и замки без материалов, проверок и тестов', async () => {
+    withAttempts = true
+    const { result } = renderHook(() => useStudentCourseProgram(GROUP, 'events'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.error).toBeNull()
+    expect(result.current.modules[0].topics.map(t => t.hw_status)).toEqual(['accepted', 'submitted', null])
+    expect(materialReads).not.toHaveBeenCalled()
+    expect(reads.mock.calls.map(([t]) => t)).not.toContain('topic_homework_attempts')
+    expect(reads.mock.calls.map(([t]) => t)).not.toContain('topic_section_marks')
+    expect(reads.mock.calls.map(([t]) => t)).not.toContain('topic_test_assignments')
+    expect(rpcCalls.map(r => r.name)).toEqual(['my_course_topic_locks'])
+  })
+
   it('запрашивает большие курсы стабильными порциями без нового RPC', async () => {
     extraTopics = Array.from({ length: 298 }, (_, i) => ({ id: String(298 - i), order_index: i + 4 }))
     const { result } = renderHook(() => useStudentCourseProgram(GROUP))

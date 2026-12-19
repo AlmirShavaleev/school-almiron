@@ -64,12 +64,12 @@ vi.mock('@/hooks/useMyCourseMemberships', () => ({
 import { fetchLessonCourseIds, isLessonProgram, keepLessonItem, resetLessonHomeworkCache as resetLessonCourseCache } from '../lessonCourses'
 import { useStudentTodo } from '@/hooks/useStudentTodo'
 import { useSidebarBadges } from '@/hooks/useSidebarBadges'
-import { useMyTopicHomework } from '@/hooks/useMyTopicHomework'
+import { useHomeworkToDoCount, useMyTopicHomework } from '@/hooks/useMyTopicHomework'
 import { useAuthStore } from '@/store/authStore'
 
 /** Урочный курс — cL (темы с lesson_format); cP — в режиме «по прохождению». */
 function lessonDb() {
-  db.tables.topics = (f) => ({ count: f['eq:module.course_id'] === 'cL' ? 7 : 0 })
+  db.tables.modules = () => ({ data: [{ course_id: 'cL' }], count: 1 })
   db.tables.course_unlock_modes = () => ({ data: [] })
 }
 
@@ -95,9 +95,19 @@ describe('признак «урочного» курса', () => {
   })
 
   it('по базе: темы с lesson_format или course_unlock_modes = progress; сбой — «не урочный»', async () => {
-    db.tables.topics = (f) => ({ count: f['eq:module.course_id'] === 'cL' ? 3 : 0 })
+    db.tables.modules = f => {
+      expect(f['in:course_id']).toEqual(['cL', 'cP', 'cS'])
+      expect(f['not:topics.lesson_format']).toEqual(['is', null])
+      return { data: [{ course_id: 'cL' }], count: 1 }
+    }
     db.tables.course_unlock_modes = () => ({ data: [{ course_id: 'cP' }] })
     expect([...(await fetchLessonCourseIds(['cS', 'cL', 'cP']))].sort()).toEqual(['cL', 'cP'])
+    expect(db.calls).toEqual(['modules', 'course_unlock_modes'])
+    resetLessonCourseCache()
+    db.tables.course_unlock_modes = () => ({ data: [] })
+    db.tables.modules = () => ({ data: [], count: 2 })
+    db.tables.topics = f => ({ count: f['eq:module.course_id'] === 'cL' ? 1 : 0 })
+    expect([...(await fetchLessonCourseIds(['cS', 'cL']))].sort()).toEqual(['cL'])
     resetLessonCourseCache()
     db.tables.topics = () => ({ error: { message: 'нет доступа' } })
     db.tables.course_unlock_modes = () => { throw new Error('сеть') }
@@ -187,6 +197,19 @@ describe('страница «Домашние задания» (useMyTopicHomewo
     homework_id: id, title: 'ДЗ', topic_id: `t-${id}`, topic_title: 'Тема', module_title: null,
     course_id: course, course_title: course, due_at: null, grade_scale: 'five', status: 'not_started',
     score: null, comment: null, submitted_at: null, reviewed_at: null, attempts_count: 0, is_overdue: false,
+  })
+
+  it('бейдж считает те же открытые ДЗ без загрузки ссылок и оформления курсов', async () => {
+    lessonDb()
+    db.open = { data: ['t-h2'], error: null }
+    db.tables.students = () => ({ data: { id: 'st1' } })
+    journal.rows = [row('h1', 'cS'), row('h2', 'cL'), row('h3', 'cL')]
+    const { fetchGroupIdByCourse } = await import('@/lib/studentTopicAccess')
+    vi.mocked(fetchGroupIdByCourse).mockClear()
+    const { result } = renderHook(() => useHomeworkToDoCount())
+    await waitFor(() => expect(result.current).toBe(2))
+    expect(fetchGroupIdByCourse).not.toHaveBeenCalled()
+    expect(db.calls).not.toContain('courses')
   })
 
   it('урочный курс — только ДЗ открытых уроков (журнал отдаёт все); школьные — на месте', async () => {

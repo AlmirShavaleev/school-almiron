@@ -37,7 +37,7 @@ export function LessonNavigation({ groupId, courseId, topicId, locks, bypassAvai
     async function load() {
       try {
         const { data, error } = await supabase.from('modules')
-          .select('id, order_index, topics(id, title, order_index, kind, is_open, available_from)')
+          .select('id, title, order_index, topics(id, title, order_index, kind, is_open, available_from)')
           .eq('course_id', courseId)
         if (!alive) return
         if (error) { setFailed(true); return }

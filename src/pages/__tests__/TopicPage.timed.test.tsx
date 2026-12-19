@@ -88,7 +88,7 @@ describe('Тема-контрольная у ученика (§240)', () => {
   it('метка типа над названием и сразу — экран работы', async () => {
     renderPage()
     expect(await screen.findByTestId('topic-kind-badge')).toHaveTextContent('Контрольная работа')
-    expect(screen.getByTestId('timed-work-stub')).toHaveTextContent('control')
+    expect(await screen.findByTestId('timed-work-stub')).toHaveTextContent('control')
     expect(screen.queryByTestId('lesson-hw')).not.toBeInTheDocument()
   })
 
@@ -123,7 +123,7 @@ describe('Тема-контрольная у ученика (§240)', () => {
     fireEvent.click(screen.getByTestId('topic-seg-homework'))
     expect(screen.getByTestId('topic-seg-homework')).toHaveTextContent('ДЗ')
     expect(await screen.findByTestId('topic-section-worksheet_homework')).toBeInTheDocument()
-    expect(screen.getByTestId('lesson-hw')).toBeInTheDocument()
+    expect(await screen.findByTestId('lesson-hw')).toBeInTheDocument()
     expect(screen.queryByTestId('timed-work-stub')).not.toBeInTheDocument()
   })
 })

@@ -44,8 +44,9 @@ type Q = PromiseLike<Res> & {
   eq: (c: string, v: unknown) => Q
   not: (c: string, op: string, v: unknown) => Q
   in: (c: string, v: unknown[]) => Q
+  limit: (n: number, options: { referencedTable: string }) => Q
 }
-type Db = { from: (t: string) => { select: (c: string, o?: { count: 'exact'; head: true }) => Q } }
+type Db = { from: (t: string) => { select: (c: string, o?: { count: 'exact'; head?: true }) => Q } }
 
 const TTL_MS = 5 * 60_000
 const cache = new Map<string, { at: number; value: Promise<Set<string>> }>()
@@ -59,17 +60,26 @@ async function load(ids: string[]): Promise<Set<string>> {
   const db = supabase as unknown as Db
   const out = new Set<string>()
   try {
-    const [counts, modes] = await Promise.all([
-      Promise.all(ids.map(async (id) => {
+    // Одна строка на модуль с подходящей темой. Не загружаем все темы курса.
+    const [modules, modes] = await Promise.all([
+      db.from('modules').select('course_id,topics!inner(id)', { count: 'exact' })
+        .in('course_id', ids).not('topics.lesson_format', 'is', null)
+        .limit(1, { referencedTable: 'topics' }),
+      db.from('course_unlock_modes').select('course_id').in('course_id', ids).eq('mode', 'progress'),
+    ])
+    if (modules.error || modules.count == null || modules.count !== modules.data?.length) {
+      // При лимите строк PostgREST не считаем отсутствующие курсы школьными.
+      const counts = await Promise.all(ids.map(async (id) => {
         const { count, error } = await db.from('topics')
           .select('id, module:modules!inner(course_id)', { count: 'exact', head: true })
           .eq('module.course_id', id)
           .not('lesson_format', 'is', null)
         return { id, lesson: !error && (count ?? 0) > 0 }
-      })),
-      db.from('course_unlock_modes').select('course_id').in('course_id', ids).eq('mode', 'progress'),
-    ])
-    for (const c of counts) if (c.lesson) out.add(c.id)
+      }))
+      for (const c of counts) if (c.lesson) out.add(c.id)
+    } else {
+      for (const row of modules.data as { course_id: string }[]) out.add(row.course_id)
+    }
     if (!modes.error) for (const r of (modes.data ?? []) as Array<{ course_id: string }>) out.add(r.course_id)
   } catch {
     /* сбой — ДЗ показываются как раньше */

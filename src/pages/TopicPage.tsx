@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft, Clock, ExternalLink,
@@ -13,8 +13,7 @@ import { useTopicSolutionState } from '@/hooks/useTopicSolutionState'
 import { TopicMaterialItems } from '@/components/courseProgram/TopicMaterialItems'
 import { WatchedVideo } from '@/components/courseProgram/WatchedVideo'
 import { useVideoWatchMarks } from '@/hooks/useVideoWatchMarks'
-import { TopicHomeworkStudent } from '@/components/courseProgram/TopicHomeworkStudent'
-import { TopicTimedWorkStudent } from '@/components/courseProgram/TopicTimedWorkStudent'
+import { lazyPage } from '@/lib/lazyPage'
 import {
   TOPIC_KIND_LABEL, formatMoscowDay, formatMoscowShort, formatMoscowTime, isTimedKind, normalizeTopicKind, type TopicKind,
 } from '@/lib/timedWork'
@@ -56,6 +55,13 @@ import { useScreenReadyTiming } from '@/hooks/useScreenReadyTiming'
 import { ownStudentRow } from '@/lib/ownStudent'
 import { LessonNavigation } from '@/components/student/course/LessonNavigation'
 import { usesLessonTasksOnlyHomework, usesOnlineHomework } from '@/lib/onlineHomeworkTopics'
+
+const TopicHomeworkStudent = lazyPage('TopicHomeworkStudent', async () => ({
+  default: (await import('@/components/courseProgram/TopicHomeworkStudent')).TopicHomeworkStudent,
+}))
+const TopicTimedWorkStudent = lazyPage('TopicTimedWorkStudent', async () => ({
+  default: (await import('@/components/courseProgram/TopicTimedWorkStudent')).TopicTimedWorkStudent,
+}))
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -132,6 +138,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   const lessonTasksOnly = !!topicId && usesLessonTasksOnlyHomework(topicId)
   const embedded = staffBar !== undefined
   const profile  = useAuthStore(s => s.profile)
+  const profileId = profile?.id
   const navigate = useNavigate()
   // Предпросмотр глазами ученика (§178): строки `students` у владельца нет,
   // тему берём под RLS персонала; личные хуки ниже в этом режиме отдают
@@ -196,9 +203,9 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // ── Load data ────────────────────────────────────────────────────────────────
 
   useEffect(() => {
-    if (!topicId || !groupId || !profile) return
+    if (!topicId || !groupId || !profileId) return
     let cancelled = false
-    const profileId = profile.id
+    const studentProfileId = profileId
     setHomework(undefined)
     setHasHomework(false)
     setHasTest(false)
@@ -221,7 +228,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
       setLoading(true)
       try {
         const [student, topicRes, groupRes] = await Promise.all([
-          preview ? null : ownStudentRow(profileId),
+          preview ? null : ownStudentRow(studentProfileId),
           supabase.from('topics')
             .select('id, title, order_index, available_from, is_open, module_id, kind, lesson_format, modules(id, title, courses(id, title, subject))')
             .eq('id', topicId!).maybeSingle(),
@@ -256,7 +263,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
 
     void load().catch(() => { if (!cancelled) setTopic(null) })
     return () => { cancelled = true }
-  }, [topicId, groupId, profile, preview])
+  }, [topicId, groupId, profileId, profile?.role, preview])
 
   // §258. Окно работы по времени — для замка на «Условии» и плашки
   // предпросмотра. У урока не читается вовсе.
@@ -762,7 +769,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
 
       {/* «Урок пройден / открыт следующий» (письмо 16.10) — вместо полоски «🔓 Открыт урок»:
           ДЗ сдано — программа перечитывается, модалка сразу. Только ученику. */}
-      {!preview && !embedded && groupId && profile?.role === 'student' && (
+      {!preview && !embedded && groupId && profile?.role === 'student' && !homeworkState.loading && (
         <TopicLessonEvents who={profile.id} courseId={topic.course_id} groupId={groupId} refreshKey={homeworkState.state} />
       )}
 
@@ -862,7 +869,11 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
         // Владелец 15.10: рубрики раздела — подряд, без подвкладок.
         <div className="space-y-4" data-testid="topic-section-stack">
           {activeSeg.tabs.filter(key => !inlinePhotoWorksheet || key !== 'worksheet_homework').map(k => (
-            <div key={k} data-testid={`topic-section-${k}`}>{renderSection(k as TabKey)}</div>
+            <div key={k} data-testid={`topic-section-${k}`}>
+              <Suspense fallback={<Loader2 role="status" aria-label="Загрузка задания" className="mx-auto animate-spin text-gray-400" />}>
+                {renderSection(k as TabKey)}
+              </Suspense>
+            </div>
           ))}
         </div>
       ) : null}

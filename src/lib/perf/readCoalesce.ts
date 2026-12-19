@@ -155,7 +155,9 @@ export function coalesceReads(base: typeof fetch, now: () => number = Date.now):
     entry.promise.then(
       res => {
         if (entries.get(key) !== entry) return
-        if (res.ok && ttlEnabled()) entry.expiresAt = now() + ttlFor(pathname)
+        // Embedded attempts include live submission status. Share only in-flight reads.
+        const hasAttempts = pathname === '/rest/v1/topic_homework' && url.includes('topic_homework_attempts')
+        if (res.ok && !hasAttempts && ttlEnabled()) entry.expiresAt = now() + ttlFor(pathname)
         else entries.delete(key)
       },
       () => { if (entries.get(key) === entry) entries.delete(key) },

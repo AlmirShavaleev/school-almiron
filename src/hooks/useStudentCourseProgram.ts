@@ -202,7 +202,10 @@ const GROUP_WITH_COURSE_SELECT = `
   curators(id, profiles(id, full_name, email, phone, avatar_url))
 `
 
-export function useStudentCourseProgram(targetGroupId?: string | null) {
+// The lesson notification only consumes the opening rules and homework state.
+// Keep it on the same membership, deadline and status path as the course page.
+export function useStudentCourseProgram(targetGroupId?: string | null, mode: 'full' | 'events' = 'full') {
+  const eventsOnly = mode === 'events'
   // Depend only on access identity: profile object updates must not reload the whole course.
   const profileId = useAuthStore(s => s.profile?.id ?? null)
   const profileRole = useAuthStore(s => s.profile?.role ?? null)
@@ -220,7 +223,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
     if (!profileId) return
     if (profileRole !== 'student' && !preview) return
     load()
-  }, [profileId, profileRole, tick, targetGroupId, preview])
+  }, [profileId, profileRole, tick, targetGroupId, preview, mode])
 
   async function load() {
     setLoading(true)
@@ -260,7 +263,9 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
         } else {
           const gsQuery = supabase
             .from('group_students')
-            .select(`group_id, groups(${GROUP_WITH_COURSE_SELECT})`)
+            .select(eventsOnly
+              ? 'group_id, groups(id, course_id, courses(id))'
+              : `group_id, groups(${GROUP_WITH_COURSE_SELECT})`)
             .eq('student_id', student.id)
 
           const { data: gs } = targetGroupId
@@ -283,6 +288,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
         return { id: p.id, full_name: p.full_name, email: p.email ?? '', phone: p.phone ?? null, avatar_url: p.avatar_url ?? null }
       }
 
+      if (eventsOnly && !course) return
       setCourse({
         id: course.id, title: course.title, subject: course.subject, exam_type: course.exam_type,
         group_name: group.name,
@@ -291,17 +297,21 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
       })
 
       // 3. Modules + topics
-      const { data: mods } = await supabase
+      const moduleQuery = supabase
         .from('modules')
         // topics(*): §240 добавил `kind`; явный столбец уронил бы программу,
         // пока миграция не применена.
-        .select('id, title, order_index, topics(*)')
+        .select(eventsOnly
+          ? 'id, title, order_index, topics(id, title, order_index, kind, is_open, available_from)'
+          : 'id, title, order_index, topics(*)')
         .eq('course_id', course.id)
-        .order('order_index')
+      // Same projection as LessonNavigation, so both reads share a request.
+      const { data: mods } = await (eventsOnly ? moduleQuery : moduleQuery.order('order_index'))
+      if (eventsOnly) mods?.sort((a, b) => a.order_index - b.order_index)
 
       const topicIds = (mods || []).flatMap((m: any) => m.topics.map((t: any) => t.id))
       if (topicIds.length === 0) {
-        const onlyMocks = await loadMockExams(group.id, preview)
+        const onlyMocks = eventsOnly ? [] : await loadMockExams(group.id, preview)
         setMockExams(onlyMocks)
         setModules((mods || []).map((m: any) => ({
           id: m.id, title: m.title, order_index: m.order_index, topics: [], done: 0, total: 0,
@@ -311,24 +321,31 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
       }
 
       // 4. Рубрики материалов + ДЗ темы + привязанные тесты + задачи к уроку
+      // Keep the left embed: an unattempted assignment must remain visible.
+      const embedAttempts = eventsOnly && studentId !== null
       const [materialRows, homeworkRows, assignmentRows, taskProgress, mockExams, topicLocks] = await Promise.all([
-        loadCourseMaterials(topicIds),
+        eventsOnly ? [] : loadCourseMaterials(topicIds),
         (async () => {
           // §250. В предпросмотре — только опубликованные: ученику черновик
           // ДЗ не виден (RLS), а персоналу отдаётся. У ученика фильтр ничего
           // не меняет — неопубликованное к нему и так не приходит.
           const base = supabase
             .from('topic_homework')
-            .select('id, topic_id, title, instructions, due_at, grade_scale, autocheck')
+            .select(embedAttempts
+              ? 'id, topic_id, due_at, topic_homework_attempts(id, homework_id, attempt_number, status)'
+              : 'id, topic_id, title, instructions, due_at, grade_scale, autocheck')
             .in('topic_id', topicIds)
+          if (embedAttempts) base.eq('topic_homework_attempts.student_id', studentId!)
           const { data, error } = await (preview ? base.eq('is_published', true) : base)
           if (error) throw new Error(error.message ?? 'Не удалось загрузить домашние задания')
           return (data || []) as unknown as {
+            topic_homework_attempts?: CourseAttempt[]
             id: string; topic_id: string; title: string; instructions: string | null
             due_at: string | null; grade_scale: GradeScale | null; autocheck: boolean
           }[]
         })(),
         (async () => {
+          if (eventsOnly) return []
           const { data, error } = await supabase
             .from('topic_test_assignments')
             .select('id, topic_id, test_id, topic_tests(title)')
@@ -338,12 +355,12 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
         })(),
         // В предпросмотре RPC не зовём вовсе (§178): персоналу она вернёт ноль
         // строк, и «Задачи: 7» без прогресса — честнее, чем «0 из 7».
-        preview
+        preview || eventsOnly
           ? Promise.resolve(new Map<string, { total: number; closed: number }>())
           : loadTaskProgress(course.id),
         // Пробник у ученика свой (бланк, сдача, результат); в предпросмотре —
         // только расписание, без чужих бланков (§178, §224.2).
-        loadMockExams(group.id, preview),
+        eventsOnly ? [] : loadMockExams(group.id, preview),
         // §288. Курс «по прохождению»: открытость уроков решает база (персоналу —
         // расчёт «ученик без прогресса» для превью). Курс по датам — 'schedule'.
         fetchCourseTopicLocks(course.id),
@@ -363,6 +380,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
         ? [[] as CourseAttempt[], [] as TestAttemptRow[], [] as { topic_id: string; group_key: string }[]]
         : await Promise.all([
           (async () => {
+            if (embedAttempts) return homeworkRows.flatMap(hw => hw.topic_homework_attempts ?? [])
             if (!homeworkIds.length) return [] as CourseAttempt[]
             const { data, error } = await supabase
               .from('topic_homework_attempts')
@@ -385,7 +403,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null) {
           // §280: самоотметки «Отметить как сделанное» — для «пройдено» у тем без работы.
           // Ошибку глотаем: без отметок экран рисуется, просто такие темы не пройдены.
           (async () => {
-            if (!topicIds.length) return [] as { topic_id: string; group_key: string }[]
+            if (eventsOnly || !topicIds.length) return [] as { topic_id: string; group_key: string }[]
             const { data, error } = await supabase
               .from('topic_section_marks')
               .select('topic_id, group_key')

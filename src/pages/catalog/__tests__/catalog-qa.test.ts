@@ -107,7 +107,8 @@ describe('Performance — pagination', () => {
   it('loads task content and assets in visible batches', () => {
     const src = read('src/hooks/useCatalog.ts')
     expect(src).toContain('filtered.slice(0, visibleCount)')
-    expect(src).toContain('chunk(visible.map(task => task.id), pageSize)')
+    expect(src).toContain('visible.map(task => task.id)')
+    expect(src).toContain('chunk(visibleIds, pageSize)')
     expect(src).toContain('loadTopicPage(client, scope, ids, signal)')
     expect(src).toContain('loadTopicTaskPage([...missing], signal)')
   })
