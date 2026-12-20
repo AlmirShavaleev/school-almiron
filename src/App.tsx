@@ -1,3 +1,4 @@
+import { detachPush } from '@/lib/studentPush'
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { RumTracker } from '@/components/perf/RumTracker'
 import { useEffect, Component, Suspense, type ReactNode } from 'react'
@@ -334,6 +335,7 @@ export function AppAuth() {
         loaded.profileId = null
         clearReadCache()
         if (previous || event === 'SIGNED_OUT') clearStaffModeSession()
+        if (previous || event === 'SIGNED_OUT') void detachPush().catch(() => {})
         if (user) useAuthStore.setState({ session, user, profile: null, loading: true })
         else reset()
       } else {
