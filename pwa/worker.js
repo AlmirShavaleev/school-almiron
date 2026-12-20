@@ -3,6 +3,34 @@
 const prefix = 'almiron-static-'
 const cacheName = prefix + VERSION
 
+self.addEventListener('message', event => {
+  if (event.data === 'homework-probe') event.ports[0]?.postMessage('homework-ready')
+})
+
+self.addEventListener('push', event => {
+  let message
+  try { message = event.data.json() } catch { return }
+  if (!['assigned', 'reviewed'].includes(message?.kind)) return
+  const body = message.kind === 'assigned'
+    ? 'Новое домашнее задание. Открой, чтобы посмотреть условия.'
+    : 'Преподаватель проверил работу. Открой, чтобы узнать результат.'
+  event.waitUntil(self.registration.showNotification('Альмирон', {
+    body, icon: '/brand/almiron-192.png', tag: 'homework-' + message.tag, data: { homework: true },
+  }))
+})
+
+self.addEventListener('notificationclick', event => {
+  if (!event.notification.data?.homework) return
+  event.notification.close()
+  event.waitUntil((async () => {
+    const url = new URL('/my-homework', self.location.origin).href
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    const existing = windows.find(client => client.url === url)
+    if (existing) return existing.focus()
+    return self.clients.openWindow(url)
+  })())
+})
+
 self.addEventListener('activate', event => {
   // Let open tabs finish with their own version. No skipWaiting or forced reload.
   event.waitUntil((async () => {
