@@ -97,7 +97,20 @@ it('launches the student route standalone with correctly sized PNGs', () => {
   const manifest = JSON.parse(readFileSync('public/manifest.json', 'utf8'))
   expect(manifest).toMatchObject({ start_url: '/student', scope: '/', display: 'standalone' })
   for (const { src, sizes } of manifest.icons) {
-    const png = readFileSync('public' + src)
+    const png = readFileSync('public' + new URL(src, origin).pathname)
     expect(png.readUInt32BE(16) + 'x' + png.readUInt32BE(20)).toBe(sizes)
   }
+})
+
+it('provides actual icons at the paths Safari probes before installation', () => {
+  const doc = new DOMParser().parseFromString(readFileSync('index.html', 'utf8'), 'text/html')
+  const href = doc.querySelector('link[rel="apple-touch-icon"]')?.getAttribute('href')
+  const manifest = JSON.parse(readFileSync('public/manifest.json', 'utf8'))
+  expect(manifest.icons).toContainEqual(expect.objectContaining({ src: href, sizes: '180x180' }))
+  const icon = readFileSync('public/apple-touch-icon.png')
+  expect(icon.toString('ascii', 1, 4)).toBe('PNG')
+  expect(readFileSync('public/apple-touch-icon-precomposed.png').equals(icon)).toBe(true)
+  const ico = readFileSync('public/favicon.ico')
+  expect(ico.readUInt16LE(2)).toBe(1)
+  expect(ico.subarray(ico.readUInt32LE(18)).equals(readFileSync('public/favicon-32.png'))).toBe(true)
 })
