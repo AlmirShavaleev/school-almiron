@@ -18,9 +18,17 @@ self.addEventListener('push', event => {
     resubmitted: 'Ученик повторно сдал работу. Откройте очередь проверки.',
   }
   if (!Object.hasOwn(texts, message?.kind)) return
-  const body = texts[message.kind]
   const admin = message.kind === 'submitted' || message.kind === 'resubmitted'
-  event.waitUntil(self.registration.showNotification('Альмирон', {
+  const info = admin && message.submission
+  let title = 'Альмирон'
+  let body = texts[message.kind]
+  if (info) {
+    const eventTitle = message.kind === 'submitted' ? 'ДЗ на проверку' : 'Повторная сдача'
+    title = info.student ? info.student + ' · ' + eventTitle : eventTitle
+    const attempt = Number.isInteger(info.number) && info.number > 0 ? 'Попытка №' + info.number : ''
+    body = [attempt, info.task].filter(Boolean).join(' · ') || body
+  }
+  event.waitUntil(self.registration.showNotification(title, {
     body, icon: '/brand/almiron-192.png', tag: 'homework-' + message.tag, data: { homework: true, admin },
   }))
 })

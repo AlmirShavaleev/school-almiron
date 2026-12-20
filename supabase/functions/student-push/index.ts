@@ -1,3 +1,4 @@
+import { pushMessage } from './preview.ts'
 import postgres from 'npm:postgres@3.4.7'
 import webpush from 'npm:web-push@3.6.7'
 import { Buffer } from 'node:buffer'
@@ -23,20 +24,33 @@ async function vapid(): Promise<Keys> {
   })
 }
 
-function request(sub: Subscription, kind: string, tag: string, keys: Keys) {
+function request(sub: Subscription, message: ReturnType<typeof pushMessage>, keys: Keys) {
   if (!provider.test(sub.endpoint)) throw Error('provider')
-  return webpush.generateRequestDetails(sub, JSON.stringify({kind,tag}), {
+  return webpush.generateRequestDetails(sub, JSON.stringify(message), {
     TTL: 300, urgency: 'normal', vapidDetails: {subject: 'https://almiron.ru', ...keys},
   })
 }
 
 async function dispatchBatch(keys: Keys, admin: boolean) {
-  const jobs = admin ? await sql`select * from school_push.claim_admin()` : await sql`select * from school_push.claim()`
+  // Enrich only jobs released by the administrator access and session checks.
+  const jobs = admin ? await sql`
+    select c.*, p.full_name, a.attempt_number,
+      public.topic_homework_card_title(t.title, h.title) as task_title
+    from school_push.claim_admin() c
+    join school_push.admin_jobs j on j.id=c.job and j.device_id=c.device
+    join public.topic_homework_attempts a on a.id=j.attempt_id
+    join public.topic_homework h on h.id=a.homework_id
+    join public.topics t on t.id=h.topic_id
+    left join public.students s on s.id=a.student_id
+    left join public.profiles p on p.id=s.profile_id` : await sql`select * from school_push.claim()`
   const queue = admin ? sql`school_push.admin_jobs` : sql`school_push.jobs`
   await Promise.all(jobs.map(async j => {
     let status = 0
     try {
-      const details = request({endpoint:j.endpoint, keys:{auth:j.auth_key,p256dh:j.p256dh}}, j.kind, j.job, keys)
+      const message = pushMessage(j.kind, j.job, admin ? {
+        full_name: j.full_name, task_title: j.task_title, attempt_number: j.attempt_number,
+      } : undefined)
+      const details = request({endpoint:j.endpoint, keys:{auth:j.auth_key,p256dh:j.p256dh}}, message, keys)
       const res = await fetch(details.endpoint, {
         method: 'POST', headers: details.headers, body: new Uint8Array(details.body),
         redirect: 'error', signal: AbortSignal.timeout(7000),
@@ -122,7 +136,7 @@ Deno.serve(async req => {
         // Exercise encryption locally. No provider request, no reads of the job queue.
         const sub = {endpoint:'https://web.push.apple.com/probe_only_never_send',
           keys:{p256dh:webpush.generateVAPIDKeys().publicKey,auth:Buffer.alloc(16).toString('base64url')}}
-        const sample = request(sub, 'assigned', 'probe', keys)
+        const sample = request(sub, pushMessage('assigned', 'probe'), keys)
         return reply({signed: !!sample.headers.Authorization, encrypted: !!sample.body.length})
       }
       return reply(await dispatch(keys, body.action === 'dispatch-admin'))
