@@ -5,7 +5,7 @@ import './InstallAppCard.css'
 
 function Instructions({ mode }: { mode: ReturnType<typeof installMode> }) {
   if (mode === 'in-app') return (
-    <p>Открой <b>{location.host}/student</b> в Safari на iPhone или в Chrome на Android. Затем нажми «Как установить» в настройках профиля.</p>
+    <p>Открой <b>{location.host}/dashboard</b> в Safari на iPhone или в Chrome на Android. Затем нажми «Как установить» в настройках профиля.</p>
   )
   return (
     <ol>
@@ -22,7 +22,7 @@ function Instructions({ mode }: { mode: ReturnType<typeof installMode> }) {
   )
 }
 
-export function InstallAppCard({ profileId, settings = false }: { profileId: string; settings?: boolean }) {
+export function InstallAppCard({ profileId, settings = false, admin = false }: { profileId: string; settings?: boolean; admin?: boolean }) {
   const mode = useSyncExternalStore(subscribeInstall, installMode)
   const [later, setLater] = useState(() => isPostponed(profileId))
   const [expanded, setExpanded] = useState(false)
@@ -56,7 +56,7 @@ export function InstallAppCard({ profileId, settings = false }: { profileId: str
         </div>
         <div>
           <h2 id={id}>Альмирон на телефоне</h2>
-          <p>Открывай уроки и задания с главного экрана.</p>
+          <p>{admin ? 'Открывайте очередь проверки и получайте пуши о сдаче работ.' : 'Открывай уроки и задания с главного экрана.'}</p>
         </div>
         {!settings && <button type="button" className="install-close" aria-label="Напомнить через две недели" onClick={postpone}>
           <X size={19} aria-hidden />
