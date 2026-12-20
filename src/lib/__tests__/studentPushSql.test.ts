@@ -4,7 +4,9 @@ import { expect, it } from 'vitest'
 
 const migration = readFileSync('supabase/migrations/20261220150341_student_homework_push.sql', 'utf8')
 
-it('queues only opted-in pilot events, checks access again at dispatch and revokes queued jobs', async () => {
+const rollout = readFileSync('supabase/migrations/20261220152258_student_push_all_students.sql', 'utf8')
+
+it('preserves pilot subscriptions and isolates consenting students after rollout', async () => {
   const db = new PGlite()
   const run = async (sql: string) => { await db.exec(sql) }
   const claim = async () => (await db.query('select kind from school_push.claim()')).rows
@@ -68,7 +70,39 @@ it('queues only opted-in pilot events, checks access again at dispatch and revok
     await run(`insert into group_students select g.id,s.id from groups g,students s;
       ${review('teacher')}; update auth.sessions set not_after=now();`)
     expect(await claim()).toEqual([])
-    await run('delete from school_push.audience')
+    await run(rollout)
+    const audience = async () => (await db.query('select * from school_push.audience')).rows
+    expect(await audience()).toHaveLength(2)
+    expect((await db.query('select * from school_push.devices')).rows).toHaveLength(1)
+    await run('set role authenticated')
+    await expect(audience()).rejects.toThrow(/permission denied/)
+    await expect(claim()).rejects.toThrow(/permission denied/)
+    await run('reset role')
+    await run(`
+      update auth.sessions set not_after=null;
+      update topic_homework_attempts set status='draft';
+      delete from school_push.jobs;
+      insert into auth.sessions(user_id) select profile_id from students
+        except select user_id from auth.sessions;
+      insert into school_push.devices(profile_id,session_id,endpoint,p256dh,auth_key,assigned,reviewed)
+        select user_id,id,'https://push.invalid/second','key','auth',true,false from auth.sessions
+        where user_id not in (select profile_id from school_push.pilot_audience);
+      insert into topic_homework_digest select profile_id,id,(select id from topic_homework)
+        from students where profile_id not in (select profile_id from school_push.pilot_audience);
+    `)
+    expect((await db.query('select endpoint from school_push.claim()')).rows)
+      .toEqual([{endpoint:'https://push.invalid/second'}])
+    await run(`update topic_homework_attempts set status='accepted'; ${review('teacher')}`)
+    expect((await db.query('select endpoint from school_push.claim()')).rows)
+      .toEqual([{endpoint:'https://push.invalid/demo'}])
+    await run(`${review('teacher')}; update students set is_active=false;`)
+    expect(await claim()).toEqual([])
+    expect(await audience()).toHaveLength(0)
+    await run(`insert into profiles(role) values ('student');
+      insert into students(profile_id,is_active) select id,true from profiles
+        where role='student' and id not in (select profile_id from students);`)
+    expect(await audience()).toHaveLength(1)
+    await run('delete from profiles')
     expect((await db.query('select * from school_push.jobs')).rows).toEqual([])
   } finally { await db.close() }
 }, 30000)

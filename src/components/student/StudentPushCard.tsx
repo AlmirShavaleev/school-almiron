@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { BellRing } from 'lucide-react'
-import { pilotEnabled, pushConfig, pushReady, savePush, type PushPrefs, type PushConfig } from '@/lib/studentPush'
+import { pushConfig, pushReady, savePush, type PushPrefs, type PushConfig } from '@/lib/studentPush'
 import './InstallAppCard.css'
 
 const blocked = 'Разреши уведомления для Альмирона в настройках устройства и снова открой приложение.'
@@ -15,17 +15,23 @@ export function StudentPushCard({ profileId, settings = false }: { profileId: st
   useEffect(() => {
     let live = true
     async function init() {
-      if (!await pilotEnabled(profileId) || !live) return
-      if (!matchMedia('(display-mode: standalone)').matches && !(navigator as Navigator & {standalone?: boolean}).standalone) {
-        if (settings) setNotice('Открой Альмирон с главного экрана, чтобы подключить уведомления.')
+      if (!window.isSecureContext || !window.matchMedia) return
+      if (!window.matchMedia('(display-mode: standalone)').matches && !(navigator as Navigator & {standalone?: boolean}).standalone) {
+        if (settings && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
+          setNotice('Открой Альмирон с главного экрана, чтобы подключить уведомления.')
+        }
         return
       }
       if (!navigator.serviceWorker || !window.PushManager || !window.Notification) {
-        setNotice('На этом устройстве пуши недоступны. На iPhone нужна iOS 16.4 или новее.')
+        if (settings) setNotice('На этом устройстве пуши недоступны. На iPhone нужна iOS 16.4 или новее.')
         return
       }
-      if (Notification.permission === 'denied') { setNotice(blocked); return }
+      if (Notification.permission === 'denied') {
+        if (settings) setNotice(blocked)
+        return
+      }
       const reg = await navigator.serviceWorker.ready
+      if (!live) return
       if (!await pushReady(reg)) {
         await reg.update().catch(() => {})
         if (live) setNotice(restart)

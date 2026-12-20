@@ -3,14 +3,6 @@ import { supabase } from '@/lib/supabase'
 export type PushPrefs = {assigned: boolean; reviewed: boolean}
 export type PushConfig = {publicKey: string; prefs: PushPrefs | null}
 
-// UI filter only. The server independently checks the authenticated account.
-export async function pilotEnabled(id: string) {
-  const hash = import.meta.env.VITE_STUDENT_PUSH_PROFILE_HASH
-  if (!hash || !crypto.subtle) return false
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id))
-  return Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, '0')).join('') === hash
-}
-
 async function invoke(profileId: string, body: object) {
   const { data: { session } } = await supabase.auth.getSession()
   if (session?.user.id !== profileId) throw Error('session')
@@ -65,7 +57,7 @@ export async function savePush(id: string, reg: ServiceWorkerRegistration, key: 
 }
 
 export async function detachPush() {
-  if (!import.meta.env.VITE_STUDENT_PUSH_PROFILE_HASH || !navigator.serviceWorker) return
+  if (!navigator.serviceWorker) return
   const reg = await navigator.serviceWorker.getRegistration()
   const sub = await reg?.pushManager?.getSubscription()
   await sub?.unsubscribe()

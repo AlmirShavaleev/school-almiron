@@ -30,7 +30,7 @@ function request(sub: Subscription, kind: string, tag: string, keys: Keys) {
   })
 }
 
-async function dispatch(keys: Keys) {
+async function dispatchBatch(keys: Keys) {
   const jobs = await sql`select * from school_push.claim()`
   await Promise.all(jobs.map(async j => {
     let status = 0
@@ -54,7 +54,20 @@ async function dispatch(keys: Keys) {
       outcome=${delivered ? 'accepted' : 'error_' + status}
       where id=${j.job} and attempts=${j.attempt}`
   }))
-  return { processed: jobs.length }
+  return jobs.length
+}
+
+// Keep the eight-request concurrency bound. Drain a class in one cron tick
+// when providers respond quickly, leaving time for the last batch to finish.
+async function dispatch(keys: Keys) {
+  const deadline = Date.now() + 25000
+  let processed = 0
+  for (let batch = 0; batch < 12 && Date.now() < deadline; batch++) {
+    const count = await dispatchBatch(keys)
+    processed += count
+    if (count === 0) break
+  }
+  return { processed }
 }
 
 // The gateway accepts Vault-authenticated cron calls. Browser calls must be
@@ -70,13 +83,13 @@ async function identity(req: Request) {
   const {id} = await res.json()
   const session = JSON.parse(Buffer.from(authorization.split('.')[1], 'base64url').toString()).session_id
   if (!id || !session) return null
-  const [pilot] = await sql`
+  const [eligible] = await sql`
     select 1 from school_push.audience au
       join public.profiles p on p.id=au.profile_id and p.role='student'
       join public.students s on s.profile_id=p.id and s.is_active
       join auth.sessions se on se.user_id=p.id and se.id=${session}
     where au.profile_id=${id} and (se.not_after is null or se.not_after>now())`
-  return pilot ? {id,session} : null
+  return eligible ? {id,session} : null
 }
 
 Deno.serve(async req => {
