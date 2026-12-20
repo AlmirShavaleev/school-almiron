@@ -1,7 +1,7 @@
 {
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
-  "git": { "deploymentEnabled": { "feature/student-pwa": false, "feature/student-homework-push": false, "release/student-app": false } },
+  "git": { "deploymentEnabled": { "feature/student-pwa": false, "feature/student-homework-push": false, "release/student-app": false, "release/admin-app": false } },
   "rewrites": [
     { "source": "/((?!assets/|brand/|apple-touch-icon(?:-precomposed)?\\.png$|favicon\\.ico$|manifest\\.json$|sw\\.js$).*)", "destination": "/index.html" }
   ],

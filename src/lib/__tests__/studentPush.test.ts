@@ -55,4 +55,13 @@ it('only shows generic messages and opens the fixed local homework route', async
   handlers.notificationclick({ notification: {data:{homework:true}, close:vi.fn()}, waitUntil })
   await waitUntil.mock.calls[0][0]
   expect(openWindow).toHaveBeenCalledWith('https://school.test/my-homework')
+  for (const kind of ['submitted','resubmitted']) {
+    handlers.push({data: {json: () => ({kind, tag:'abc', student:'private'})}, waitUntil: vi.fn()})
+  }
+  expect(showNotification.mock.calls[2][1].body).toContain('Новая работа')
+  expect(showNotification.mock.calls[3][1].body).toContain('повторно')
+  expect(JSON.stringify(showNotification.mock.calls)).not.toContain('private')
+  handlers.notificationclick({ notification: { data:showNotification.mock.calls[3][1].data, close:vi.fn() }, waitUntil })
+  await waitUntil.mock.calls[1][0]
+  expect(openWindow).toHaveBeenLastCalledWith('https://school.test/homework-queue')
 })

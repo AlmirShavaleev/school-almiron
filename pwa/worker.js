@@ -4,18 +4,24 @@ const prefix = 'almiron-static-'
 const cacheName = prefix + VERSION
 
 self.addEventListener('message', event => {
+  if (event.data === 'admin-probe') event.ports[0]?.postMessage('admin-ready')
   if (event.data === 'homework-probe') event.ports[0]?.postMessage('homework-ready')
 })
 
 self.addEventListener('push', event => {
   let message
   try { message = event.data.json() } catch { return }
-  if (!['assigned', 'reviewed'].includes(message?.kind)) return
-  const body = message.kind === 'assigned'
-    ? 'Новое домашнее задание. Открой, чтобы посмотреть условия.'
-    : 'Преподаватель проверил работу. Открой, чтобы узнать результат.'
+  const texts = {
+    assigned: 'Новое домашнее задание. Открой, чтобы посмотреть условия.',
+    reviewed: 'Преподаватель проверил работу. Открой, чтобы узнать результат.',
+    submitted: 'Новая работа ждёт проверки.',
+    resubmitted: 'Ученик повторно сдал работу. Откройте очередь проверки.',
+  }
+  if (!Object.hasOwn(texts, message?.kind)) return
+  const body = texts[message.kind]
+  const admin = message.kind === 'submitted' || message.kind === 'resubmitted'
   event.waitUntil(self.registration.showNotification('Альмирон', {
-    body, icon: '/brand/almiron-192.png', tag: 'homework-' + message.tag, data: { homework: true },
+    body, icon: '/brand/almiron-192.png', tag: 'homework-' + message.tag, data: { homework: true, admin },
   }))
 })
 
@@ -23,7 +29,7 @@ self.addEventListener('notificationclick', event => {
   if (!event.notification.data?.homework) return
   event.notification.close()
   event.waitUntil((async () => {
-    const url = new URL('/my-homework', self.location.origin).href
+    const url = new URL(event.notification.data.admin ? '/homework-queue' : '/my-homework', self.location.origin).href
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
     const existing = windows.find(client => client.url === url)
     if (existing) return existing.focus()

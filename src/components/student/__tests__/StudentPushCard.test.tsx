@@ -25,18 +25,18 @@ afterEach(() => {
 it('offers opt-in to a new student and registers only after a click', async () => {
   render(<StudentPushCard profileId="new-student" />)
   const enable = await screen.findByRole('button', { name: 'Включить уведомления' })
-  expect(pushConfig).toHaveBeenCalledWith('new-student', reg)
+  expect(pushConfig).toHaveBeenCalledWith('new-student', reg, false)
   expect(savePush).not.toHaveBeenCalled()
   fireEvent.click(enable)
   expect(await screen.findByText('Уведомления включены')).toBeInTheDocument()
-  expect(savePush).toHaveBeenCalledWith('new-student', reg, 'key', { assigned: true, reviewed: true })
+  expect(savePush).toHaveBeenCalledWith('new-student', reg, 'key', { assigned: true, reviewed: true }, false)
 })
 
 it('keeps preferences per device and lets a student turn off one category', async () => {
   vi.mocked(pushConfig).mockResolvedValueOnce({ publicKey: 'key', prefs: { assigned: true, reviewed: true } })
   render(<StudentPushCard profileId="another-student" settings />)
   fireEvent.click(await screen.findByLabelText('Работа проверена'))
-  await waitFor(() => expect(savePush).toHaveBeenCalledWith('another-student', reg, 'key', { assigned: true, reviewed: false }))
+  await waitFor(() => expect(savePush).toHaveBeenCalledWith('another-student', reg, 'key', { assigned: true, reviewed: false }, false))
 })
 
 it('does not contact the push service before installation or after permission denial', () => {
@@ -48,4 +48,12 @@ it('does not contact the push service before installation or after permission de
   expect(screen.getByText(/Разреши уведомления/)).toBeInTheDocument()
   expect(pushConfig).not.toHaveBeenCalled()
   expect(savePush).not.toHaveBeenCalled()
+})
+
+it('offers separate controls for initial and repeat submissions to the administrator', async () => {
+  vi.mocked(pushConfig).mockResolvedValueOnce({ publicKey: 'key', prefs: { assigned: true, reviewed: true } })
+  render(<StudentPushCard profileId="admin" settings admin />)
+  fireEvent.click(await screen.findByLabelText('Повторная сдача'))
+  expect(screen.getByLabelText('Новая работа на проверку')).toBeInTheDocument()
+  await waitFor(() => expect(savePush).toHaveBeenCalledWith('admin', reg, 'key', { assigned: true, reviewed: false }, true))
 })

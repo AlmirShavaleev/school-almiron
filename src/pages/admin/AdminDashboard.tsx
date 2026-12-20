@@ -8,6 +8,7 @@ import {
   Loader2, ShieldAlert, ClipboardList, Send, LifeBuoy,
 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
+import { AdminAppCards } from '@/components/admin/AdminAppCards'
 import { useAuthStore } from '@/store/authStore'
 import { StaffTab } from '@/components/admin/StaffTab'
 import { CreateUserModal } from '@/components/modals/CreateUserModal'
@@ -232,6 +233,8 @@ export function AdminDashboard() {
           пересчитывается здесь заново. */}
       {tab === 'overview' && (
         <div className="space-y-4">
+
+          {currentProfile?.role === 'admin' && <AdminAppCards key={currentProfile.id} profileId={currentProfile.id} />}
 
           {todo.length === 0 ? (
             <div className="rounded-2xl border border-green-200 bg-green-50 px-4 py-8 text-center">

@@ -93,9 +93,9 @@ it('cleans up only previous Almiron builds on activation', async () => {
   expect(caches.delete).toHaveBeenCalledExactlyOnceWith('almiron-static-old')
 })
 
-it('launches the student route standalone with correctly sized PNGs', () => {
+it('launches the role dashboard standalone with correctly sized PNGs', () => {
   const manifest = JSON.parse(readFileSync('public/manifest.json', 'utf8'))
-  expect(manifest).toMatchObject({ start_url: '/student', scope: '/', display: 'standalone' })
+  expect(manifest).toMatchObject({ start_url: '/dashboard', scope: '/', display: 'standalone' })
   for (const { src, sizes } of manifest.icons) {
     const png = readFileSync('public' + new URL(src, origin).pathname)
     expect(png.readUInt32BE(16) + 'x' + png.readUInt32BE(20)).toBe(sizes)

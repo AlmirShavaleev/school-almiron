@@ -13,6 +13,7 @@ import { TelegramLinkWaiting } from '@/components/shared/TelegramLinkWaiting'
 import { StudentReminderPrefs } from '@/components/student/StudentReminderPrefs'
 import { StudentNotificationsTab } from '@/components/student/settings/StudentNotificationsTab'
 import { StudentGoalsTab } from '@/components/student/settings/StudentGoalsTab'
+import { AdminAppCards } from '@/components/admin/AdminAppCards'
 import { InstallAppCard } from '@/components/student/InstallAppCard'
 import { ROLE_LABELS } from '@/utils/format'
 import { cn } from '@/utils/cn'
@@ -87,6 +88,9 @@ export function SettingsPage() {
         ))}
       </div>
 
+      {profile.role === 'admin' && (tab === 'profile' || tab === 'notifications') && (
+        <AdminAppCards key={profile.id} profileId={profile.id} section={tab} />
+      )}
       {tab === 'profile' && profile.role === 'student' && (
         <InstallAppCard key={profile.id} profileId={profile.id} settings />
       )}
