@@ -3,6 +3,7 @@ import { BookOpen, ClipboardCheck, CreditCard, Send } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { Switch } from '@/components/course/CourseReminderSettings'
 import { TelegramConnectionBlock } from '@/pages/SettingsPage'
+import { StudentPushCard } from '@/components/student/StudentPushCard'
 import { STUDENT_NOTIF_GROUPS, studentPrefsFrom, type StudentPrefKey } from '@/lib/studentNotifGroups'
 
 /**
@@ -11,7 +12,7 @@ import { STUDENT_NOTIF_GROUPS, studentPrefsFrom, type StudentPrefKey } from '@/l
  * задания», «Пробники», «Подписка», «Каналы». Что убрано и почему —
  * `src/lib/studentNotifGroups.ts`.
  *
- * Всё уходит в Telegram: пока он не привязан, переключатели неактивны, а
+ * Пуши подключаются отдельно. Пока Telegram не привязан, его переключатели неактивны, а
  * «Привязать Telegram» — сверху группы «Каналы». Каждый переключатель
  * сохраняется сразу, своей колонкой `notification_prefs` (остальные колонки
  * строки не трогаем).
@@ -70,6 +71,7 @@ export function StudentNotificationsTab({ profileId }: { profileId: string }) {
 
   return (
     <div className="space-y-4" data-testid="student-notif-settings">
+      <StudentPushCard key={profileId} profileId={profileId} settings />
       {hint && <p className="stu-note-warn" data-testid="student-notif-hint">{hint}</p>}
 
       {STUDENT_NOTIF_GROUPS.map(g => (
