@@ -11,10 +11,33 @@ import { fetchGroupIdByCourse, myTopicHref } from '@/lib/studentTopicAccess'
 import { keepLessonItem, useLessonHomeworkFilter } from '@/lib/lessonCourses'
 import { autocheckLeft, withAutocheck, type AutocheckProgress, type BoardRow } from '@/lib/homeworkBoard'
 import { ownStudentRow } from '@/lib/ownStudent'
+import { mapCatalogBatches } from '@/lib/catalogBatch'
 import { invalidateSharedAutocheckLoads, shareAutocheckLoad } from '@/lib/sharedAutocheckLoad'
 
 /** Предел строк PostgREST: столько ответов и больше — ответ мог обрезаться. */
-export const AUTOCHECK_ANSWERS_ROW_CAP = 1000
+const POSTGREST_ROW_CAP = 1000
+export const AUTOCHECK_ANSWERS_ROW_CAP = POSTGREST_ROW_CAP
+
+// 200 UUID вместе с фильтрами занимают менее 8 КиБ в URL PostgREST.
+const TOPICS_PER_REQUEST = 200
+type TopicRow = { id: string; topic_id: string }
+
+async function byTopic(
+  ids: string[],
+  query: (batch: string[]) => PromiseLike<{ data: unknown[] | null; error: unknown }>,
+) {
+  async function read(batch: string[]): Promise<TopicRow[]> {
+    const { data, error } = await query(batch)
+    if (error) throw error
+    if (!data || data.length < POSTGREST_ROW_CAP) return (data ?? []) as TopicRow[]
+    // В теме бывает много задач. При возможном обрезании перечитываем
+    // половины по очереди, сохраняя предел двух одновременных запросов.
+    if (batch.length === 1) throw new Error('Incomplete autocheck result')
+    const mid = Math.floor(batch.length / 2)
+    return (await read(batch.slice(0, mid))).concat(await read(batch.slice(mid)))
+  }
+  return mapCatalogBatches([...new Set(ids)], TOPICS_PER_REQUEST, 2, read)
+}
 
 /**
  * ДЗ с автопроверкой среди открытых: какие ДЗ (`topic_homework.autocheck`) и
@@ -37,16 +60,14 @@ export async function loadAutocheck(topicIds: string[], profileId: string | null
     type Res = PromiseLike<{ data: unknown[] | null; error: unknown }>
     type Q = Res & { in: (c: string, v: string[]) => Q; eq: (c: string, v: unknown) => Q; limit: (n: number) => Q }
     const db = supabase as unknown as { from: (t: string) => { select: (c: string) => Q } }
-    const hwRes = await db.from('topic_homework').select('id, topic_id').in('topic_id', topicIds).eq('autocheck', true)
-    if (hwRes.error) return empty
-    const hwRows = (hwRes.data ?? []) as Array<{ id: string; topic_id: string }>
+    const hwRows = await byTopic(topicIds, ids =>
+      db.from('topic_homework').select('id, topic_id').in('topic_id', ids).eq('autocheck', true))
     if (hwRows.length === 0) return empty
-    const acTopics = [...new Set(hwRows.map(h => h.topic_id))]
-    const [tasksRes, ansRes] = await Promise.all([
-      db.from('topic_autocheck_tasks').select('id, topic_id').in('topic_id', acTopics),
+    const [tasks, ansRes] = await Promise.all([
+      byTopic(hwRows.map(h => h.topic_id), ids =>
+        db.from('topic_autocheck_tasks').select('id, topic_id').in('topic_id', ids)).catch(() => []),
       db.from('topic_autocheck_answers').select('task_id, is_correct').eq('profile_id', profileId).limit(AUTOCHECK_ANSWERS_ROW_CAP),
     ])
-    const tasks = (tasksRes.error ? [] : tasksRes.data ?? []) as Array<{ id: string; topic_id: string }>
     if (tasks.length === 0) return { hw: new Set(hwRows.map(h => h.id)), progress: autocheckLeft(tasks, []) }
     if (ansRes.error) return empty
     const all = (ansRes.data ?? []) as Array<{ task_id: string; is_correct: boolean }>
