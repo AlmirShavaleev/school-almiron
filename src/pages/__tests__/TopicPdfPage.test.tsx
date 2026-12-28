@@ -20,18 +20,24 @@ async function open(hash: string) {
   return render(<MemoryRouter initialEntries={['/topic-pdf#' + hash]}><TopicPdfPage /></MemoryRouter>)
 }
 
-it.each(['topic-homework', 'topic-materials'])('re-signs %s after restore and stops on denied access', async bucket => {
+const pdfCases = [
+  { bucket: 'topic-homework', path: 'lesson/task.pdf' },
+  { bucket: 'topic-materials', path: 'lesson/task.pdf' },
+  { bucket: 'topic-materials', path: 'lesson/course-sets-20261130/task.pdf' },
+] as const
+
+it.each(pdfCases)('re-signs $bucket/$path after restore and stops on denied access', async ({ bucket, path }) => {
   const fetchPdf = vi.fn(async () => new Response('pdf'))
   vi.stubGlobal('fetch', fetchPdf)
   sign.mockResolvedValueOnce({ data: { signedUrl: 'first' } })
     .mockResolvedValueOnce({ data: { signedUrl: 'renewed' } })
     .mockResolvedValueOnce({ error: { status: 403, message: 'forbidden' } })
-  const hash = bucket + '=lesson%2Ftask.pdf'
+  const hash = new URLSearchParams({ [bucket]: path }).toString()
   for (const url of ['first', 'renewed']) {
     const view = await open(hash)
     await screen.findByTestId('pdf-page-view')
     expect(fetchPdf).toHaveBeenLastCalledWith(url)
-    expect(sign).toHaveBeenLastCalledWith('lesson/task.pdf', 300, undefined)
+    expect(sign).toHaveBeenLastCalledWith(path, 300, undefined)
     expect(screen.getByText('Скачать PDF').closest('a')).toHaveAttribute('href', '#')
     view.unmount()
   }
@@ -42,12 +48,11 @@ it.each(['topic-homework', 'topic-materials'])('re-signs %s after restore and st
   expect(fetchPdf).toHaveBeenCalledTimes(2)
 })
 
-it.each(['topic-homework', 'topic-materials'] as const)('rechecks %s on account change in the same tab', async bucket => {
+it.each(pdfCases)('rechecks $bucket/$path on account change in the same tab', async ({ bucket, path }) => {
   vi.resetModules()
   const { useAuthStore } = await import('@/store/authStore')
   const { default: TopicPdfPage } = await import('../TopicPdfPage')
   const { getSignedFileUrl } = await import('@/lib/storage')
-  const path = 'lesson/task.pdf'
   const switchUser = (id: string) => useAuthStore.setState({ user: { id } as User })
   const fetchPdf = vi.fn(async () => new Response('pdf'))
   vi.stubGlobal('fetch', fetchPdf)
@@ -74,7 +79,17 @@ it.each([403, 503])('offers a download only for non-permission failures (GET %i)
   expect(sign).toHaveBeenCalledTimes(1)
 })
 
-it.each(['topic-materials=https://elsewhere/test.pdf', 'topic-homework=../test.pdf', 'other=lesson/file.pdf'])(
+it.each([
+  'topic-materials=https://elsewhere/test.pdf',
+  'topic-homework=../test.pdf',
+  'other=lesson/file.pdf',
+  'topic-homework=lesson/course-sets-20261130/task.pdf',
+  'topic-materials=lesson/other/task.pdf',
+  'topic-materials=lesson/course-sets-2026113/task.pdf',
+  'topic-materials=lesson/course-sets-20261130/sub/task.pdf',
+  'topic-materials=lesson/course-sets-20261130/%2e%2e%2ftask.pdf',
+  'topic-materials=lesson/course-sets-20261130/task.pdf%3Ftoken%3Dold',
+])(
   'rejects invalid file references before signing: %s', async hash => {
     await open(hash)
     expect(screen.getByRole('alert')).toBeInTheDocument()
