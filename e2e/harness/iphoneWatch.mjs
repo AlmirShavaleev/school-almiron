@@ -8,13 +8,17 @@
  */
 import { webkit, devices } from '@playwright/test'
 import path from 'node:path'
-import { BASE, makeSession, makeHandler } from './lib.mjs'
+import { BASE, SB, makeSession, makeHandler } from './lib.mjs'
 import { personas, baseFixtures, IDS } from './fixtures.mjs'
 
 const assetsDir = path.resolve('screenshots/harness/assets')
 const browser = await webkit.launch()
 const session = makeSession(personas.student.user)
-const context = await browser.newContext({ ...devices['iPhone 13'], locale: 'ru-RU', timezoneId: 'Europe/Moscow' })
+const context = await browser.newContext({ ...devices['iPhone 13'], locale: 'ru-RU', timezoneId: 'Europe/Moscow', serviceWorkers: 'block' })
+// The app now imports its backend URL from cloudProject instead of VITE_SUPABASE_URL.
+await context.route(`${BASE}/src/lib/cloudProject.ts*`, route => route.fulfill({
+  contentType: 'application/javascript', body: `export const CLOUD_SUPABASE_URL = ${JSON.stringify(SB)}`,
+}))
 await context.addInitScript(({ session }) => {
   try { localStorage.setItem('sb-harness-auth-token', JSON.stringify(session)) } catch {}
 }, { session })
@@ -70,9 +74,17 @@ const inLesson = await page.evaluate(() => ({
 }))
 check('▶ играет прямо в уроке, перехода на /watch нет', inLesson.path === lesson, inLesson.path)
 check('в уроке ровно один iframe Bunny', inLesson.iframes === 1, String(inLesson.iframes))
-check('адрес плеера: autoplay, preload=false, playsinline, disableIosPlayer',
-  /autoplay=true/.test(inLesson.src) && /preload=false/.test(inLesson.src) && /playsinline=true/.test(inLesson.src) && /disableIosPlayer=true/.test(inLesson.src),
+check('адрес плеера: autoplay, preload=false, playsinline',
+  /autoplay=true/.test(inLesson.src) && /preload=false/.test(inLesson.src) && /playsinline=true/.test(inLesson.src),
   inLesson.src.replace(/^https?:\/\//, '').slice(0, 140))
+async function checkFullscreen(place) {
+  const frame = page.locator('iframe[src*="mediadelivery.net"]')
+  const allowed = await frame.evaluate(el => el.hasAttribute('allowfullscreen') && el.allow.split(/;\s*/).includes('fullscreen'))
+  const params = new URL(await frame.getAttribute('src')).searchParams
+  check(`${place}: iframe разрешает полный экран, системный плеер iOS доступен`,
+    allowed && params.get('playsinline') === 'true' && params.get('disableIosPlayer') === 'false')
+}
+await checkFullscreen('урок')
 check('документ остался visible', inLesson.visibility === 'visible')
 check('прокрутка урока не сбилась', Math.abs(inLesson.y - yBefore) <= 40, `было ${yBefore}, стало ${inLesson.y}`)
 await page.waitForTimeout(3000)
@@ -87,6 +99,7 @@ const materialId = IDS.material(2)
 await page.goto(`${BASE}/watch/${materialId}`, { waitUntil: 'networkidle', timeout: 60000 })
 await page.waitForTimeout(800)
 check('прямая ссылка /watch/:id — один iframe', await page.locator('iframe[src*="mediadelivery.net"]').count() === 1)
+await checkFullscreen('/watch')
 
 console.log(failed ? `ИТОГ: НЕ ОК (${failed} из ${checks})` : `ИТОГ: ок (${checks} из ${checks})`)
 await browser.close()

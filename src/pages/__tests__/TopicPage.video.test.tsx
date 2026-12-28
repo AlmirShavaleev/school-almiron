@@ -98,6 +98,11 @@ describe('Вкладка «Видео» темы (§204)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Смотреть: Видео темы' }))
     const frame = await screen.findByTitle('Видео темы')
     expect(frame.getAttribute('src')).toContain(`${BUNNY_EMBED}?`)
+    expect(frame).toHaveAttribute('allowfullscreen')
+    expect(frame.getAttribute('allow')?.split(/;\s*/)).toContain('fullscreen')
+    const params = new URL(frame.getAttribute('src')!).searchParams
+    expect(params.get('playsinline')).toBe('true')
+    expect(params.get('disableIosPlayer')).toBe('false')
     expect(screen.queryByText('Смотреть видео')).not.toBeInTheDocument()
   })
 
