@@ -9,7 +9,7 @@ export default function TopicPdfPage() {
   const params = new URLSearchParams(hash.slice(1))
   const bucket = params.has('topic-homework') ? 'topic-homework' : 'topic-materials'
   const path = params.get(bucket)
-  if (!path || !isTopicPdfPath(path)) return <p role="alert">Откройте PDF заново из урока.</p>
+  if (!path || !isTopicPdfPath(bucket, path)) return <p role="alert">Откройте PDF заново из урока.</p>
 
   return (
     <main className="mx-auto max-w-5xl p-4">

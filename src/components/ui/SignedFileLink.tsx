@@ -44,7 +44,7 @@ export function SignedFileLink({ bucket, url, className, title, children, onClic
     // Malformed legacy escapes stay on the click handler's existing error path.
     let path: string | null = null
     try { path = extractStoragePath(url, bucket) } catch { /* invalid URL */ }
-    if (path && isTopicPdfPath(path)) {
+    if (path && isTopicPdfPath(bucket, path)) {
       return (
         <a href={`/topic-pdf#${new URLSearchParams({ [bucket]: path })}`} target="_blank" rel="noopener"
           className={className} title={title} onClick={e => {

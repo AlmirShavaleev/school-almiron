@@ -47,14 +47,16 @@ export function extractStoragePath(value: string | null | undefined, bucket: Pri
 
 export class FileAccessDeniedError extends Error {}
 
-/** Only topic_id/file.pdf object keys, never a URL supplied by the address bar. */
-export function isTopicPdfPath(path: string): boolean {
-  return /^[a-z0-9_-]+\/[a-z0-9_.-]+\.pdf$/i.test(path)
+/** Only topic materials may include the dated course import directory. */
+export function isTopicPdfPath(bucket: string, path: string): boolean {
+  if (bucket !== 'topic-homework' && bucket !== 'topic-materials') return false
+  if (/^[a-z0-9_-]+\/[a-z0-9_.-]+\.pdf$/i.test(path)) return true
+  return bucket === 'topic-materials' && /^[a-z0-9_-]+\/course-sets-\d{8}\/[a-z0-9_.-]+\.pdf$/i.test(path)
 }
 
 // A tab can change accounts without reloading its modules.
 export function topicPdfCacheScope(bucket: string, path: string): string {
-  if ((bucket !== 'topic-homework' && bucket !== 'topic-materials') || !isTopicPdfPath(path)) return ''
+  if (!isTopicPdfPath(bucket, path)) return ''
   return '|' + (useAuthStore.getState().user?.id ?? '')
 }
 

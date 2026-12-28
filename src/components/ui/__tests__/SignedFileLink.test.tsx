@@ -21,8 +21,20 @@ it.each(['topic-homework', 'topic-materials'] as const)('keeps the %s tab reload
   expect(link.href).not.toContain('token')
 })
 
+const worksheet = '42e16e0d-7f1d-478a-9f6b-6c9be15d26ae/course-sets-20261130/worksheet-c95c15096dc5af4a.pdf'
+
+it.each([worksheet, `https://storage/object/sign/topic-materials/${worksheet}?token=expired`])(
+  'opens the nested worksheet in the viewer without carrying over a signature: %s', url => {
+    render(<SignedFileLink bucket="topic-materials" url={url}>PDF</SignedFileLink>)
+    const link = screen.getByRole('link') as HTMLAnchorElement
+    expect(link.pathname).toBe('/topic-pdf')
+    expect(link.search).toBe('')
+    expect([...new URLSearchParams(link.hash.slice(1))]).toEqual([['topic-materials', worksheet]])
+  })
+
 it('keeps explicit downloads and images out of the viewer', () => {
   render(<>
+    <SignedFileLink bucket="topic-materials" url={worksheet} download>Worksheet</SignedFileLink>
     <SignedFileLink bucket="topic-materials" url="topic/file.pdf" download>Download</SignedFileLink>
     <SignedFileLink bucket="topic-homework" url="topic/photo.jpg">Image</SignedFileLink>
     <SignedFileLink bucket="topic-materials" url="/object/sign/topic-materials/topic/%ZZ.pdf">Invalid</SignedFileLink>
