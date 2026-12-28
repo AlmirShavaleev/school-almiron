@@ -89,7 +89,6 @@ export function WatchedVideo({
             title={title}
             allow={allow ?? 'accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen'}
             allowFullScreen
-            {...{ playsinline: 'true' }}
             onLoad={() => noteUrgentNav('play-load')}
             className="h-full w-full"
             data-testid="video-iframe"

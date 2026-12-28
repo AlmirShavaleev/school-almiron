@@ -90,11 +90,14 @@ describe('▶ в уроке на любом устройстве — плеер 
 })
 
 describe('страница /watch/:id', () => {
-  it('один iframe Bunny: autoplay, без предзагрузки, в странице и без плеера iOS; только запрос ролика', async () => {
+  it('Bunny запускается в странице и разрешает полный экран iOS по нажатию', async () => {
     renderApp('/watch/v1', { from: LESSON })
-    const src = new URL((await screen.findByTestId('watch-iframe')).getAttribute('src')!)
+    const frame = await screen.findByTestId('watch-iframe')
+    expect(frame).toHaveAttribute('allowfullscreen')
+    expect(frame.getAttribute('allow')?.split(/;\s*/)).toContain('fullscreen')
+    const src = new URL(frame.getAttribute('src')!)
     expect(`${src.origin}${src.pathname}`).toBe(EMBED)
-    for (const [k, v] of [['autoplay', 'true'], ['preload', 'false'], ['playsinline', 'true'], ['disableIosPlayer', 'true']]) {
+    for (const [k, v] of [['autoplay', 'true'], ['preload', 'false'], ['playsinline', 'true'], ['disableIosPlayer', 'false']]) {
       expect(src.searchParams.get(k)).toBe(v)
     }
     expect(screen.getByRole('heading')).toHaveTextContent('Видеоразбор')

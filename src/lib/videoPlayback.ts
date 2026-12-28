@@ -58,7 +58,7 @@ export function useIsActiveVideo(id: string): boolean {
 
 /**
  * Адрес плеера для запуска по нажатию: сразу играть, не тянуть видео заранее.
- * Bunny — `autoplay=true&preload=false&playsinline=true&disableIosPlayer=true`;
+ * Bunny — запуск в странице с возможностью перейти в полный экран на iPhone.
  * YouTube/Vimeo — `autoplay=1`.
  */
 export function playUrl(embed: string): string {
@@ -67,10 +67,10 @@ export function playUrl(embed: string): string {
     if (u.hostname.endsWith('mediadelivery.net')) {
       u.searchParams.set('autoplay', 'true')
       u.searchParams.set('preload', 'false')
-      // iPhone (письмо 27.10): играть в странице и никогда не открывать
-      // нативный плеер iOS — с ним документ уходил в hidden и WebKit убивал вкладку.
+      // playsinline отвечает за старт в уроке. Системный плеер нужен
+      // для перехода в полный экран по кнопке Bunny на iPhone.
       u.searchParams.set('playsinline', 'true')
-      u.searchParams.set('disableIosPlayer', 'true')
+      u.searchParams.set('disableIosPlayer', 'false')
     } else {
       u.searchParams.set('autoplay', '1')
     }
