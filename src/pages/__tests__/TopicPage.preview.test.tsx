@@ -302,7 +302,8 @@ describe('Страница темы в предпросмотре глазами
     fireEvent.click(await screen.findByTestId('topic-seg-homework'))
     expect(await screen.findByTestId('topic-group-homework-state')).toHaveTextContent('Не сдано')
 
-    const start = await screen.findByTestId('hw-start-attempt')
+    // Первый переход загружает весь модуль ДЗ через lazyPage.
+    const start = await screen.findByTestId('hw-start-attempt', {}, { timeout: 4500 })
     expect(start).toBeDisabled()
     expect(start).toHaveAttribute('title', 'В предпросмотре не сохраняется')
     expect(screen.getByText('ДЗ №1')).toBeInTheDocument()

@@ -1,3 +1,4 @@
+import { CoursePreview, CoursePreviewButton } from '@/components/courseProgram/CoursePreview'
 import { Fragment, useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
@@ -1434,6 +1435,9 @@ export function CourseProgramPage() {
   // в состоянии и синхронизировался с адресом двумя эффектами — именно в этой
   // паре и жил бесконечный цикл перерисовки, который ломал переходы.
   const selectedId = searchParams.get('courseId')
+  const [previewKey, setPreviewKey] = useState<string | null>(null)
+  const courseKey = profile && selectedId ? [profile.id, profile.role, selectedId].join(':') : null
+  useEffect(() => { setPreviewKey(null) }, [courseKey, canEdit])
 
   const selectCourse = useCallback((id: string | null) => {
     setSearchParams(prev => {
@@ -2013,6 +2017,10 @@ export function CourseProgramPage() {
     }
   }
 
+  if (selectedCourse && canEdit && previewKey && previewKey === courseKey) {
+    return <CoursePreview key={previewKey} courseId={selectedCourse.id} onExit={() => setPreviewKey(null)} />
+  }
+
   return (
     <>
     <div className="min-w-0">
@@ -2128,6 +2136,7 @@ export function CourseProgramPage() {
                   >
                     Учебный план
                   </Link>
+                  {canEdit && courseKey && <CoursePreviewButton key={courseKey} courseId={selectedCourse.id} onOpen={() => setPreviewKey(courseKey)} />}
                   <span className="text-xs text-gray-400">{selectedCourse.duration_weeks} нед.</span>
                 </div>
               </div>

@@ -1,4 +1,6 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { fetchCatalogTaskTexts } from '@/lib/catalogTaskTexts'
 import { useSearchParams } from 'react-router-dom'
 import { Loader2, AlertCircle, Check, XCircle, Eye, CheckCircle2, ArrowLeft, ArrowRight } from 'lucide-react'
 import type { useTopicTasks, TopicTaskRow } from '@/hooks/useTopicTasks'
@@ -46,7 +48,9 @@ export function TopicTasksStudent({ tasks }: { tasks: ReturnType<typeof useTopic
   const { rows, total, solved, loading, error, busyItem, answer, reveal, closeSelf, preview, attemptLimit } = tasks
 
   const [searchParams, setSearchParams] = useSearchParams()
-  const urlTask = searchParams.get('task')
+  const lesson = useCoursePreview()?.lesson
+  const [selection, setSelection] = useState(() => lesson?.selectedTaskId)
+  const urlTask = lesson ? selection : searchParams.get('task')
 
   // Текущая задача — та, что в адресе. Адрес здесь не запись «на память», а
   // единственный источник выбора: после верного ответа строки перезагружаются,
@@ -61,6 +65,11 @@ export function TopicTasksStudent({ tasks }: { tasks: ReturnType<typeof useTopic
   }, [rows, urlTask])
 
   const select = useCallback((id: string) => {
+    if (lesson) {
+      lesson.selectedTaskId = id
+      setSelection(id)
+      return
+    }
     // Заменой записи, а не новой: «Назад» браузера должен уводить со
     // страницы, а не листать задачи.
     setSearchParams(prev => {
@@ -68,7 +77,7 @@ export function TopicTasksStudent({ tasks }: { tasks: ReturnType<typeof useTopic
       next.set('task', id)
       return next
     }, { replace: true })
-  }, [setSearchParams])
+  }, [setSearchParams, lesson])
 
   useEffect(() => {
     if (currentId && urlTask !== currentId) select(currentId)
@@ -270,6 +279,18 @@ function TaskCard({ row, index, busy, preview, attemptLimit, onAnswer, onReveal,
   const trueFalsePrompt = 'Верно ли утверждение? Введите 1, если верно, или 0, если неверно.'
   const trueFalse = row.statement_html.startsWith('<!--md-->\n' + trueFalsePrompt)
   const solved   = row.closed_by !== null
+  // Author-provided plan only. Do not reveal an answer or call a paid model.
+  const lesson = useCoursePreview()?.lesson
+  const [plan, setPlan] = useState<string | null>(null)
+  useEffect(() => {
+    if (!lesson) return
+    let active = true
+    void fetchCatalogTaskTexts([row.task_id]).then(texts => {
+      const text = texts.get(row.task_id)
+      if (active && text?.allowed) setPlan(text.solution_plan_html)
+    }).catch(() => { /* an optional hint must not block solving */ })
+    return () => { active = false }
+  }, [lesson, row.task_id])
   const revealed = row.solution_shown_at !== null
 
   // Состояние «неверно» — факт из базы (`is_correct = false` у открытой
@@ -292,7 +313,7 @@ function TaskCard({ row, index, busy, preview, attemptLimit, onAnswer, onReveal,
     assets: row.assets,
     answer_html: revealed ? row.answer_html : null,
     solution_html: revealed ? row.solution_html : null,
-    solution_plan_html: null,
+    solution_plan_html: lesson ? plan : null,
     grade_criteria_html: null,
     has_answer: revealed && !!row.answer_html,
     has_solution: revealed && !!row.solution_html,
@@ -340,7 +361,7 @@ function TaskCard({ row, index, busy, preview, attemptLimit, onAnswer, onReveal,
         ) : null}
       </div>
 
-      <CatalogTaskContent task={task} showControls={revealed} audience="student" />
+      <CatalogTaskContent task={task} showControls={revealed || (!!lesson && !!plan)} audience="student" />
 
       {!selfCheck ? (
         <AutoCheckBlock

@@ -1,3 +1,4 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Camera, CheckCircle2, Clock, Images, Loader2, Lock, PenLine, ListChecks } from 'lucide-react'
 import { useTopicHomework } from '@/hooks/useTopicHomework'
@@ -48,12 +49,13 @@ export function TopicTimedWorkStudent({
   onPhaseChange?: (phase: TimedPhase) => void
 }) {
   const preview = usePreviewMode()
+  const session = useCoursePreview()
   const {
     homework, files, attempts, attemptFiles, reviews, loading, error, reload,
     startAttempt, uploadAttemptFiles, removeAttemptFile, reorderAttemptFiles, submitAttempt,
   } = useTopicHomework(topicId, { preview, timedStudent: true })
   const { window: win, offsetMs, reload: reloadWindow } = useMyTimedWindow(
-    homework?.id ?? null,
+    session ? null : homework?.id ?? null,
     { opensAt: homework?.opens_at ?? null, closesAt: homework?.closes_at ?? null },
     !loading,
   )
@@ -77,7 +79,7 @@ export function TopicTimedWorkStudent({
   // Таймер тикает, пока есть что отсчитывать.
   const ticking = !attempt || attempt.status === 'draft'
   const now = useServerNow(offsetMs, ticking)
-  const phase = timedPhase({
+  const phase = session ? 'live' : timedPhase({
     opensAt: win.opensAt,
     closesAt: win.closesAt,
     attemptStatus: attempt?.status ?? null,
@@ -252,7 +254,7 @@ export function TopicTimedWorkStudent({
       {/* ── 2. Идёт ── */}
       {phase === 'live' && (
         <>
-          <div
+          {!session && <div
             data-testid="timed-timer"
             data-warn={warn ? 'true' : 'false'}
             role="timer"
@@ -270,7 +272,7 @@ export function TopicTimedWorkStudent({
               <br />
               загруженное сдастся само
             </div>
-          </div>
+          </div>}
 
           {!preview && <WorkModeNotice />}
 

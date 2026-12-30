@@ -1,3 +1,4 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -76,7 +77,7 @@ interface TopicInfo {
   course_title:   string
   /** §282: для плашки «курс закрыт подпиской». */
   course_id:      string | null
-  group_id:       string
+  group_id:       string | null
   group_name:     string
   /** §240. Урок / проверочная / контрольная. */
   kind:           TopicKind
@@ -144,6 +145,8 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // тему берём под RLS персонала; личные хуки ниже в этом режиме отдают
   // пустое состояние и ничего не пишут.
   const preview  = usePreviewMode()
+  const session = useCoursePreview()
+  const previewId = session?.courseId
   // В предпросмотре обход закрытой темы не действует: ученик закрытую тему
   // не видит — и владелец в его роли не должен.
   const canBypassAvailability = !preview && !!profile?.role && ['teacher', 'curator', 'admin', 'owner'].includes(profile.role)
@@ -159,8 +162,8 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // Раздел — из адреса, иначе тот, что был открыт до ухода на страницу видео
   // (письмо 27.10, iPhone: «назад» возвращает в урок на то же место).
   const [chosen, setChosen] = useState<string | null>(() =>
-    searchParams.get('tab') ?? readPagePosition(window.location.pathname)?.tab ?? null)
-  useEffect(() => { savePagePosition(window.location.pathname, { tab: chosen }) }, [chosen])
+    session ? null : searchParams.get('tab') ?? readPagePosition(window.location.pathname)?.tab ?? null)
+  useEffect(() => { if (!previewId) savePagePosition(window.location.pathname, { tab: chosen }) }, [chosen, previewId])
   /** §239. Ряд вкладок — к нему докручиваем после «Авторское решение». */
   const tabsRef = useRef<HTMLDivElement>(null)
 
@@ -172,7 +175,8 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // Существует ли решение и открыто ли оно этому ученику. Сами материалы
   // решения до проверки не приходят вовсе — здесь только флаги, без путей
   // к файлам (§258: плюс «есть критерии» и «есть условие»).
-  const solutionState = useTopicSolutionState(lessonTasksOnly ? null : topicId ?? null)
+  const studentSolution = useTopicSolutionState(lessonTasksOnly || previewId ? null : topicId ?? null)
+  const solutionState = previewId ? { ...studentSolution, unlocked: true } : studentSolution
 
   // Задачи к уроку (§162). Хук живёт здесь, а не внутри вкладки: страница
   // показывает «решено N из M» в шапке группы, и второй такой же запрос при
@@ -203,7 +207,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // ── Load data ────────────────────────────────────────────────────────────────
 
   useEffect(() => {
-    if (!topicId || !groupId || !profileId) return
+    if (!topicId || (!groupId && !previewId) || !profileId) return
     let cancelled = false
     const studentProfileId = profileId
     setHomework(undefined)
@@ -212,7 +216,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
 
     const homeworkQuery = supabase.from('topic_homework')
       .select('id, autocheck, photo_task_numbers', { count: 'exact' }).eq('topic_id', topicId)
-    const homeworkRead = preview ? homeworkQuery.eq('is_published', true) : homeworkQuery
+    const homeworkRead = preview && !previewId ? homeworkQuery.eq('is_published', true) : homeworkQuery
     void Promise.resolve(homeworkRead).then(({ data, count }) => {
       if (cancelled) return
       const rows = data as unknown as typeof homework[]
@@ -232,14 +236,14 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
           supabase.from('topics')
             .select('id, title, order_index, available_from, is_open, module_id, kind, lesson_format, modules(id, title, courses(id, title, subject))')
             .eq('id', topicId!).maybeSingle(),
-          supabase.from('groups')
+          previewId ? null : supabase.from('groups')
             .select('id, name').eq('id', groupId!).maybeSingle(),
         ])
         if (cancelled || (!preview && !student?.data)) return
 
         const td: any = topicRes.data
-        const gd: any = groupRes.data
-        if (!td) return
+        const gd: any = groupRes?.data
+        if (!td || (previewId && td.modules?.courses?.id !== previewId)) return
 
         setTopic({
           id:             td.id,
@@ -251,7 +255,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
           module_title:   td.modules?.title || '',
           course_title:   td.modules?.courses?.title || '',
           course_id:      td.modules?.courses?.id ?? null,
-          group_id:       groupId!,
+          group_id:       groupId ?? null,
           group_name:     gd?.name || '',
           kind:           normalizeTopicKind(td.kind),
           lesson_format:  normalizeLessonFormat(td.lesson_format),
@@ -263,11 +267,11 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
 
     void load().catch(() => { if (!cancelled) setTopic(null) })
     return () => { cancelled = true }
-  }, [topicId, groupId, profileId, profile?.role, preview])
+  }, [topicId, groupId, profileId, profile?.role, preview, previewId])
 
   // §258. Окно работы по времени — для замка на «Условии» и плашки
   // предпросмотра. У урока не читается вовсе.
-  const timedWindow = useTopicTimedWindow(topicId ?? null, !!topic && isTimedKind(topic.kind), preview)
+  const timedWindow = useTopicTimedWindow(topicId ?? null, !previewId && !!topic && isTimedKind(topic.kind), preview)
   // Окно открылось, пока страница открыта: ученику база теперь отдаёт условие —
   // перечитываем материалы (вкладка «Работа» делает это сама, но ученик может
   // ждать и на вкладке «Условие»). Первый ответ — не «открытие».
@@ -301,11 +305,11 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
 
   // §288. Курс «по прохождению»: замок урока — решение базы; после того как все
   // задачи автопроверки завершены, замки перечитываются — мог открыться следующий.
-  const progressLocks = useCourseTopicLocks(topic?.course_id ?? null, preview ? null : profile?.id ?? null)
+  const progressLocks = useCourseTopicLocks(previewId ? null : topic?.course_id ?? null, preview ? null : profile?.id ?? null)
   const progressLock = progressLocks.data?.mode === 'progress'
     ? progressLocks.data.topics.find(l => l.topic_id === topicId) ?? null
     : null
-  const autocheckFinished = !repeatTasks && !!autocheck.state?.finished
+  const autocheckFinished = !previewId && !repeatTasks && !!autocheck.state?.finished
   const refreshLocks = progressLocks.refresh
   useEffect(() => {
     if (autocheckFinished) refreshLocks()
@@ -355,7 +359,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // (is_open = true) главнее даты (письмо ЛК_СРОЧНО_открытый_урок_с_будущей_датой.md,
   // 17.10 — раньше здесь у ученика решала одна дата, и открытый вручную урок с
   // датой в будущем показывался «Тема ещё не открыта»).
-  const isLocked   = progressLocks.data?.mode === 'progress'
+  const isLocked   = previewId ? false : progressLocks.data?.mode === 'progress'
     ? !!progressLock && !progressLock.open && (preview || !canBypassAvailability)
     : topic
       ? !isTopicOpen(topic) && (preview || !canBypassAvailability)
@@ -364,17 +368,22 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // Вернулись в урок со страницы видео — прокрутка туда, где нажали ▶.
   const restoredScroll = useRef(false)
   useEffect(() => {
-    if (loading || materialsLoading || !topic || restoredScroll.current) return
+    if (previewId || loading || materialsLoading || !topic || restoredScroll.current) return
     restoredScroll.current = true
     const y = takeScrollPosition(window.location.pathname)
     if (y == null) return
     requestAnimationFrame(() => window.scrollTo(0, y))
     noteNav('restore')
-  }, [loading, materialsLoading, topic])
+  }, [loading, materialsLoading, topic, previewId])
 
   useScreenReadyTiming('lesson', !embedded && !preview && !!topic && !loading && !materialsLoading && !materialsError)
 
   const backToSection = () => {
+    if (session) {
+      session.selectModule(topic?.module_id ?? null)
+      session.openLesson(null)
+      return
+    }
     if (!groupId) { navigate('/my-course'); return }
     const section = topic?.module_id ? `?module=${encodeURIComponent(topic.module_id)}` : ''
     navigate(`/my-course/${groupId}${section}`)
@@ -454,7 +463,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
   // есть. Персоналу строки отдаются всегда: в предпросмотре закрываем по окну,
   // как у ученика без сданной работы.
   const hasConditionRows = sectionCounts.worksheet_homework > 0
-  const conditionLocked = timed && (hasConditionRows || !!solutionState.hasCondition)
+  const conditionLocked = !previewId && timed && (hasConditionRows || !!solutionState.hasCondition)
     && (preview ? !timedWindow.opened : !hasConditionRows && !materialsLoading)
 
   for (const s of STUDENT_SECTION_ORDER) {
@@ -798,7 +807,7 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
 
       {/* §258. Предпросмотр работы по времени: чьи это замки и когда они
           откроются. Без строки владелец читал вкладки персонала как ученические. */}
-      {preview && timed && (
+      {preview && !session && timed && (
         <p data-testid="topic-preview-locks" className="flex items-start gap-1.5 text-[12.5px] leading-snug text-graphite-600">
           <Lock size={13} className="mt-0.5 shrink-0 text-graphite-400" />
           <span>
@@ -886,9 +895,9 @@ function TopicPageContent({ groupId: groupIdProp, topicId: topicIdProp, staffBar
           урока — опрос грузится, лишь когда ученик сам открыл «Отзыв».
           У работы по времени опроса нет. */}
       {reviewOpen && !timed && topicFeedbackEnabled() && <TopicFeedbackCard topicId={topic.id} preview={preview} />}
-      {!embedded && !timed && groupId && topic.course_id && (
+      {!embedded && !timed && (session || groupId) && topic.course_id && (
         <LessonNavigation groupId={groupId} courseId={topic.course_id} topicId={topic.id}
-          locks={progressLocks.data} bypassAvailability={canBypassAvailability} />
+          locks={progressLocks.data} onOpen={session?.openLesson} bypassAvailability={!!session || canBypassAvailability} />
       )}
     </div>
   )

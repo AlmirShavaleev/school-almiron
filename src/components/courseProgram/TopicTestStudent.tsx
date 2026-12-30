@@ -1,3 +1,4 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { useState, useEffect } from 'react'
 import {
   Loader2, ClipboardList, CheckCircle, XCircle, MinusCircle, AlertCircle,
@@ -24,6 +25,8 @@ export function TopicTestStudent({ topicId }: { topicId: string }) {
   // Предпросмотр глазами ученика (§178): описание теста и «Начать тест» видны,
   // кнопка выключена; попытка не создаётся.
   const preview = usePreviewMode()
+  const session = useCoursePreview()
+  const readOnly = preview && !session
   const {
     test, items, attempt, answers, loading, error,
     start, saveAnswer, submit, refresh,
@@ -80,11 +83,11 @@ export function TopicTestStudent({ topicId }: { topicId: string }) {
     try {
       const toSave = items.filter(item => {
         const text = localAnswers[item.id]?.trim()
-        return text && !savedAnswers.has(item.id)
+        return session || (text && !savedAnswers.has(item.id))
       })
 
       for (const item of toSave) {
-        await saveAnswer(item.id, localAnswers[item.id])
+        await saveAnswer(item.id, localAnswers[item.id] ?? '')
       }
 
       // 3. Отправить тест
@@ -158,7 +161,7 @@ export function TopicTestStudent({ topicId }: { topicId: string }) {
           <div className="flex gap-2.5 rounded-xl bg-amber-50 p-3 border border-amber-200">
             <AlertCircle size={16} className="text-amber-600 shrink-0 mt-0.5" />
             <p className="text-xs text-amber-800">
-              Попытка одна — результат фиксируется сразу после отправки.
+              {session ? 'Результат останется только в этом предпросмотре.' : 'Попытка одна — результат фиксируется сразу после отправки.'}
             </p>
           </div>
 
@@ -169,8 +172,8 @@ export function TopicTestStudent({ topicId }: { topicId: string }) {
             <Button
               onClick={() => start().catch((e: any) => setLocalError(e?.message ?? 'Не удалось начать тест'))}
               size="md"
-              disabled={preview}
-              title={preview ? PREVIEW_NOOP_MESSAGE : undefined}
+              disabled={readOnly}
+              title={readOnly ? PREVIEW_NOOP_MESSAGE : undefined}
             >
               Начать тест
             </Button>

@@ -1,3 +1,4 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
@@ -503,10 +504,13 @@ export function useTopicTestAssignment(topicId: string | null) {
  * `preview` (§178): тест из банка глазами ученика без попытки — читаем
  * привязку и задания (RPC `topic_test_assignment_items` персоналу доступна),
  * попытку НЕ читаем (под RLS персонала `maybeSingle` по всем ученикам курса
- * падает на «multiple rows»), `start`/`saveAnswer`/`submit` — noop с тостом.
+ * падает на «multiple rows»). В сеансе курса ответы остаются в памяти,
+ * в общем предпросмотре действия по-прежнему отключены.
  */
 export function useTopicTestStudent(topicId: string | null, options: { preview?: boolean } = {}) {
-  const preview = !!options.preview
+  const session = useCoursePreview()
+  const lesson = session?.lesson
+  const preview = !!options.preview || !!session
   const profile = useAuthStore(s => s.profile)
 
   const [test, setTest] = useState<{ id: string; title: string; description: string | null } | null>(null)
@@ -596,7 +600,10 @@ export function useTopicTestStudent(topicId: string | null, options: { preview?:
         return
       }
 
-      setAttempt((attemptData as TopicTestAttemptRow) ?? null)
+      if (lesson?.test && lesson.test.attempt.assignment_id === assignmentId) {
+        setAttempt(lesson.test.attempt)
+        setAnswers(lesson.test.answers)
+      } else setAttempt((attemptData as TopicTestAttemptRow) ?? null)
 
       // 4. Загружаем ответы, если есть попытка
       if (attemptData) {
@@ -619,9 +626,18 @@ export function useTopicTestStudent(topicId: string | null, options: { preview?:
     return () => {
       cancelled = true
     }
-  }, [topicId, profile, tick, preview])
+  }, [topicId, profile, tick, preview, lesson])
 
   const start = useCallback(async () => {
+    if (lesson && assignmentId) {
+      lesson.test = { answers: [], attempt: {
+        id: 'preview', assignment_id: assignmentId, student_id: '', status: 'in_progress',
+        started_at: new Date().toISOString(), completed_at: null, total_points: null, max_points: null,
+      } }
+      setAttempt(lesson.test.attempt)
+      setAnswers([])
+      return
+    }
     if (preview) { toast.info(PREVIEW_NOOP_MESSAGE); return }
     if (!assignmentId) throw new Error('Привязка не найдена')
     const { error: err } = await supabase.rpc('topic_test_start_attempt', {
@@ -629,10 +645,19 @@ export function useTopicTestStudent(topicId: string | null, options: { preview?:
     })
     if (err) throw err
     reload()
-  }, [assignmentId, reload, preview])
+  }, [assignmentId, reload, preview, lesson])
 
   const saveAnswer = useCallback(
     async (itemId: string, text: string) => {
+      if (lesson?.test) {
+        const test = lesson.test
+        if (test.attempt.status !== 'in_progress') return
+        test.answers = [...test.answers.filter(a => a.item_id !== itemId), {
+          id: itemId, attempt_id: test.attempt.id, item_id: itemId, answer_text: text,
+          awarded_points: null, is_correct: null, updated_at: new Date().toISOString(),
+        }]
+        return
+      }
       if (preview) { toast.info(PREVIEW_NOOP_MESSAGE); return }
       if (!attempt) throw new Error('Попытка не создана')
       const { error: err } = await supabase.rpc('topic_test_save_answer', {
@@ -643,10 +668,34 @@ export function useTopicTestStudent(topicId: string | null, options: { preview?:
       if (err) throw err
       // Не перезагружаем на каждый ввод — это UX
     },
-    [attempt, preview],
+    [attempt, preview, lesson],
   )
 
   const submit = useCallback(async () => {
+    const test = lesson?.test
+    if (session && test && topicId && assignmentId && test.attempt.status === 'in_progress') {
+      const { data, error } = await supabase.rpc('course_preview_test' as never, {
+        p_course_id: session.courseId, p_topic_id: topicId, p_assignment_id: assignmentId,
+        p_answers: Object.fromEntries(test.answers.map(a => [a.item_id, a.answer_text])),
+      } as never)
+      if (error) throw error
+      const scores = new Map(((data ?? []) as { item_id: string; points: number }[]).map(r => [r.item_id, r.points]))
+      if (!items.length || items.some(i => !Number.isFinite(scores.get(i.id)))) throw new Error('Не удалось проверить тест')
+      const now = new Date().toISOString()
+      test.answers = items.map(i => ({
+        id: i.id, item_id: i.id, attempt_id: test.attempt.id, updated_at: now,
+        answer_text: test.answers.find(a => a.item_id === i.id)?.answer_text ?? '',
+        awarded_points: scores.get(i.id)!, is_correct: scores.get(i.id) === i.max_points,
+      }))
+      test.attempt = {
+        ...test.attempt, status: 'completed', completed_at: now,
+        total_points: items.reduce((sum, i) => sum + scores.get(i.id)!, 0),
+        max_points: items.reduce((sum, i) => sum + i.max_points, 0),
+      }
+      setAnswers(test.answers)
+      setAttempt(test.attempt)
+      return
+    }
     if (preview) { toast.info(PREVIEW_NOOP_MESSAGE); return }
     if (!attempt) throw new Error('Попытка не создана')
     const { error: err } = await supabase.rpc('topic_test_submit_attempt', {
@@ -654,7 +703,7 @@ export function useTopicTestStudent(topicId: string | null, options: { preview?:
     })
     if (err) throw err
     reload()
-  }, [attempt, reload, preview])
+  }, [attempt, reload, preview, lesson, items, topicId, session, assignmentId])
 
   const refresh = useCallback(() => {
     reload()

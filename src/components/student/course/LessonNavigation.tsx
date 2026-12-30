@@ -21,8 +21,9 @@ const ordered = <T extends { order_index: number; id: string }>(rows: T[]) =>
   [...rows].sort((a, b) => a.order_index - b.order_index || a.id.localeCompare(b.id))
 
 /** Только порядок и доступность уроков: без журнала, материалов и расчёта прогресса. */
-export function LessonNavigation({ groupId, courseId, topicId, locks, bypassAvailability = false }: {
-  groupId: string
+export function LessonNavigation({ groupId, courseId, topicId, locks, onOpen, bypassAvailability = false }: {
+  groupId?: string
+  onOpen?: (id: string) => void
   courseId: string
   topicId: string
   locks: CourseTopicLocks | null
@@ -66,6 +67,10 @@ export function LessonNavigation({ groupId, courseId, topicId, locks, bypassAvai
       {locked && <Lock size={16} className="shrink-0" aria-label="Урок закрыт" />}
     </>
     const className = 'flex min-h-20 min-w-0 items-center gap-3 rounded-2xl border border-gray-200 px-4 py-4 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-600'
+    if (lesson && !locked && onOpen) {
+      return <button type="button" aria-label={`${label}: ${lesson.title}`} onClick={() => onOpen(lesson.id)}
+        className={`${className} bg-white text-gray-900 shadow-sm hover:border-primary-300 hover:bg-primary-50`}>{content}</button>
+    }
     return lesson && !locked
       ? <Link to={`/my-course/${groupId}/topic/${lesson.id}`} aria-label={`${label}: ${lesson.title}`}
           className={`${className} bg-white text-gray-900 shadow-sm hover:border-primary-300 hover:bg-primary-50`}>{content}</Link>

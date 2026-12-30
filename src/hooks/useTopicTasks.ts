@@ -1,3 +1,4 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
 import { usePreviewMode } from '@/store/staffModeStore'
@@ -24,6 +25,7 @@ const db = supabase as any
  * `topic_tasks_for_staff` (она у персонала есть), картинки условий — из
  * `catalog_task_assets`, как их читает каталог. Личное состояние по задаче
  * (попытки, вердикт, разбор, «Разобрал») живёт в памяти хука и только там:
+ * отдельный предпросмотр курса хранит его до выхода, в общем режиме
  * обновление страницы или уход с темы его стирают — так просил владелец
  * («не запоминать никак»). Вердикт считает база той же формулой, что у
  * ученика, но чистой RPC `preview_task_verdict` — ни одна RPC записи
@@ -67,7 +69,7 @@ type PreviewTaskState = Pick<TopicTaskRow,
  * `load`, а ключ по теме нужен от гонки — вердикт, пришедший уже после ухода
  * с темы, ляжет под старый ключ и в строки новой темы не попадёт.
  */
-interface PreviewState {
+export interface PreviewState {
   topicId: string
   items: Record<string, PreviewTaskState>
 }
@@ -79,12 +81,16 @@ const EMPTY_PREVIEW_STATE: PreviewTaskState = {
 
 export function useTopicTasks(topicId: string | undefined) {
   const preview = usePreviewMode()
+  const lesson = useCoursePreview()?.lesson
   const attemptLimit = topicId && usesOnlineHomework(topicId) ? ONLINE_HOMEWORK_ATTEMPT_LIMIT : undefined
   const [baseRows, setBaseRows] = useState<TopicTaskRow[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError]     = useState<string | null>(null)
   const [busyItem, setBusy]   = useState<string | null>(null)
-  const [local, setLocal]     = useState<PreviewState | null>(null)
+  const [local, setLocal]     = useState<PreviewState | null>(() => lesson?.tasks ?? null)
+  useEffect(() => {
+    if (lesson && local) lesson.tasks = local
+  }, [lesson, local])
 
   /**
    * `silent` — перечитать строки, не показывая «Загрузка задач…». После
@@ -100,7 +106,7 @@ export function useTopicTasks(topicId: string | undefined) {
       // Смена темы (и любая полная перезагрузка) — память предпросмотра
       // стирается: возврат на тему начинает с чистого листа, как просил
       // владелец («не запоминать никак»).
-      setLocal(null)
+      if (!lesson) setLocal(null)
     }
     setError(null)
     try {
@@ -119,7 +125,7 @@ export function useTopicTasks(topicId: string | undefined) {
     } finally {
       setLoading(false)
     }
-  }, [topicId, preview])
+  }, [topicId, preview, lesson])
 
   useEffect(() => { void load() }, [load])
 

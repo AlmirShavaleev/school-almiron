@@ -1,3 +1,4 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { useEffect, useState, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { countTopics, type CourseCounters } from '@/lib/studentCourseCounters'
@@ -210,6 +211,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null, mode: 'fu
   const profileId = useAuthStore(s => s.profile?.id ?? null)
   const profileRole = useAuthStore(s => s.profile?.role ?? null)
   const preview = usePreviewMode()
+  const previewId = useCoursePreview()?.courseId
   const [course,   setCourse]   = useState<CourseInfo | null>(null)
   const [modules,  setModules]  = useState<ModuleProgress[]>([])
   const [mockExams, setMockExams] = useState<MockLessonListRow[]>([])
@@ -223,7 +225,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null, mode: 'fu
     if (!profileId) return
     if (profileRole !== 'student' && !preview) return
     load()
-  }, [profileId, profileRole, tick, targetGroupId, preview, mode])
+  }, [profileId, profileRole, tick, targetGroupId, preview, mode, previewId])
 
   async function load() {
     setLoading(true)
@@ -237,7 +239,13 @@ export function useStudentCourseProgram(targetGroupId?: string | null, mode: 'fu
       let group: any = null
       let studentId: string | null = null
 
-      if (preview) {
+      if (preview && previewId) {
+        // Same program projection without querying a class, roster or attempts.
+        const { data, error } = await supabase.from('courses')
+          .select('id, title, subject, exam_type').eq('id', previewId).maybeSingle()
+        if (error || !data) throw new Error('Нет доступа к курсу')
+        group = { courses: data, name: '' }
+      } else if (preview) {
         // Предпросмотр: группа по id под RLS персонала. Без id показывать
         // нечего — у персонала нет «своей» группы; каркас ученику не виден.
         if (!targetGroupId) { setLoading(false); return }
@@ -311,7 +319,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null, mode: 'fu
 
       const topicIds = (mods || []).flatMap((m: any) => m.topics.map((t: any) => t.id))
       if (topicIds.length === 0) {
-        const onlyMocks = eventsOnly ? [] : await loadMockExams(group.id, preview)
+        const onlyMocks = eventsOnly || previewId ? [] : await loadMockExams(group.id, preview)
         setMockExams(onlyMocks)
         setModules((mods || []).map((m: any) => ({
           id: m.id, title: m.title, order_index: m.order_index, topics: [], done: 0, total: 0,
@@ -336,7 +344,7 @@ export function useStudentCourseProgram(targetGroupId?: string | null, mode: 'fu
               : 'id, topic_id, title, instructions, due_at, grade_scale, autocheck')
             .in('topic_id', topicIds)
           if (embedAttempts) base.eq('topic_homework_attempts.student_id', studentId!)
-          const { data, error } = await (preview ? base.eq('is_published', true) : base)
+          const { data, error } = await (preview && !previewId ? base.eq('is_published', true) : base)
           if (error) throw new Error(error.message ?? 'Не удалось загрузить домашние задания')
           return (data || []) as unknown as {
             topic_homework_attempts?: CourseAttempt[]
@@ -360,10 +368,10 @@ export function useStudentCourseProgram(targetGroupId?: string | null, mode: 'fu
           : loadTaskProgress(course.id),
         // Пробник у ученика свой (бланк, сдача, результат); в предпросмотре —
         // только расписание, без чужих бланков (§178, §224.2).
-        eventsOnly ? [] : loadMockExams(group.id, preview),
+        eventsOnly || previewId ? [] : loadMockExams(group.id, preview),
         // §288. Курс «по прохождению»: открытость уроков решает база (персоналу —
         // расчёт «ученик без прогресса» для превью). Курс по датам — 'schedule'.
-        fetchCourseTopicLocks(course.id),
+        previewId ? null : fetchCourseTopicLocks(course.id),
       ])
       const lockById = topicLocks?.mode === 'progress'
         ? new Map(topicLocks.topics.map(l => [l.topic_id, l]))
@@ -475,8 +483,8 @@ export function useStudentCourseProgram(targetGroupId?: string | null, mode: 'fu
               title:          t.title,
               order_index:    t.order_index,
               max_score:      t.max_score,
-              available_from: t.available_from,
-              is_open:        t.is_open ?? null,
+              available_from: previewId ? null : t.available_from,
+              is_open:        previewId ? true : t.is_open ?? null,
               progress:       lockById?.has(t.id)
                 ? {
                     open: lockById.get(t.id)!.open, note: progressNote(lockById.get(t.id)!),
