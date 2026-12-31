@@ -68,7 +68,7 @@ it('course preview checks real role, ownership, topic and assignment under RLS i
       alter table topics enable row level security;
       create policy read_topic on topics for select using (is_open or course_is_teacher_staff((select course_id from modules where id=module_id)));
     `)
-    await run(migration('20261229120000_course_preview'))
+    await run(migration('20261231185444_course_preview'))
     await run('begin read only; set local role authenticated')
     for (const role of [1, 2, 6, 7, 3, 4, 5]) {
       await run(`set local test.uid = ${id(role)}`)
