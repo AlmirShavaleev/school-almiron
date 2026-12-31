@@ -58,10 +58,20 @@ begin
     raise exception 'ACCESS_DENIED' using errcode = '42501';
   end if;
   return query
-    select i.id, case when btrim(coalesce(p_answers->>i.id::text, '')) = '' then 0
-      else public.topic_test_score_item(p_answers->>i.id::text, i.answer_text, i.partial_type, i.max_points)
+    -- topic_test_score_item is private to the submission path. Keep its
+    -- dispatch rules in sync via the parity test, without granting EXECUTE.
+    select i.id, case
+      when btrim(a.raw) = '' then 0
+      when i.partial_type in ('matching', 'multi_choice') then
+        least(public.score_auto_answer(a.raw, i.answer_text, i.partial_type), i.max_points)
+      when public.normalize_answer_digits(i.answer_text) <> '' then
+        case when public.score_auto_answer(a.raw, i.answer_text, null) = 1 then i.max_points else 0 end
+      when public.normalize_variant_answer(a.raw) = public.normalize_variant_answer(i.answer_text)
+        then i.max_points::integer
+      else 0
     end
-    from public.topic_test_assignment_items(p_assignment_id) i;
+    from public.topic_test_assignment_items(p_assignment_id) i
+    cross join lateral (select coalesce(p_answers->>i.id::text, '') as raw) a;
 end;
 $$;
 

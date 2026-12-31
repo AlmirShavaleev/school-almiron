@@ -13,7 +13,7 @@ it('course preview checks real role, ownership, topic and assignment under RLS i
   const check = (task = 13, answer = '42') =>
     `course_preview_autocheck(${id(10)},${id(12)},${id(task)},'${answer}')`
   const score = (assignment = 14) =>
-    `(select points from course_preview_test(${id(10)},${id(12)},${id(assignment)}, jsonb_build_object(${id(15)},'42')))`
+    `(select points from course_preview_test(${id(10)},${id(12)},${id(assignment)}, jsonb_build_object(${id(15)},'42')) where item_id=${id(15)})`
   const deny = async (expr: string) => {
     await run('savepoint denied')
     await expect(value(expr)).rejects.toMatchObject({ code: '42501' })
@@ -42,17 +42,26 @@ it('course preview checks real role, ownership, topic and assignment under RLS i
       insert into topic_test_assignments values (${id(14)},${id(12)}), (${id(24)},${id(22)});
       create function get_my_role() returns text language sql stable as $$ select role from profiles where id=auth.uid() $$;
       create function course_is_admin() returns boolean language sql stable as $$ select get_my_role() in ('admin','owner') $$;
-      create function normalize_variant_answer(text) returns text language sql immutable as $$ select $1 $$;
       create function topic_autocheck_state(uuid) returns jsonb language sql stable as $$
         select jsonb_build_object('tasks',jsonb_build_array(jsonb_build_object('id',${id(13)},'answer_type','number','answer_value',42)))
       $$;
       create function topic_test_assignment_items(uuid) returns table(id uuid,answer_text text,partial_type text,max_points smallint)
-        language sql stable as $$ select ${id(15)}::uuid,'42'::text,null::text,2::smallint $$;
-      create function topic_test_score_item(text,text,text,integer) returns integer language sql immutable as $$
-        select case when $1=$2 then $4 else 0 end $$;
+        language sql stable as $$ values
+          (${id(15)}::uuid,'42'::text,null::text,2::smallint),
+          (${id(16)}::uuid,'North',null,3::smallint),
+          (${id(17)}::uuid,'1234','matching',2::smallint),
+          (${id(18)}::uuid,'13','multi_choice',1::smallint)
+        $$;
       grant usage on schema auth to authenticated;
       grant select on all tables in schema public to authenticated;
     `)
+    await run(migration('20261006202206_normalize_answer_unicode_minus'))
+    const partial = migration('_legacy/021_physics_partial_autograding')
+    await run(partial.slice(partial.indexOf('create or replace function public.normalize_answer_digits')).split('-- NOTE:')[0])
+    const bank = migration('20260726130727_topic_tests')
+    await run(bank.slice(bank.indexOf('create or replace function public.topic_test_score_item'),
+      bank.indexOf('create or replace function public.topic_test_can_manage')))
+    await run('revoke execute on function public.topic_test_score_item(text,text,text,integer) from public, authenticated')
     await run(migration('20260805215100_curator_read_only_course_contour').split('COMMENT ON FUNCTION')[0])
     await run(migration('20261005213414_trenirovochnye_uroki_sravnenie_otveta').split('create or replace function public.topic_autocheck_task_topic')[0])
     await run(`
@@ -78,6 +87,19 @@ it('course preview checks real role, ownership, topic and assignment under RLS i
         await deny(score())
         expect(await value(`(select count(*)::int from topics where id=${id(12)})`)).toBe(0)
       }
+    }
+    await run(`set local test.uid = ${id(2)}`)
+    await deny("topic_test_score_item('42','42',null,2)")
+    for (const raw of ['42', ' north ', '1234', '1235', '31', '1', '99', ' ']) {
+      const actual = await value(`(select jsonb_object_agg(item_id, points)
+        from course_preview_test(${id(10)},${id(12)},${id(14)},
+          (select jsonb_object_agg(id, '${raw}'::text) from topic_test_assignment_items(${id(14)}))))`)
+      await run('reset role')
+      const expected = await value(`(select jsonb_object_agg(id,
+        case when btrim('${raw}')='' then 0 else topic_test_score_item('${raw}',answer_text,partial_type,max_points) end)
+        from topic_test_assignment_items(${id(14)}))`)
+      expect(actual).toEqual(expected)
+      await run('set local role authenticated')
     }
     await run('reset role; set local role anon')
     await deny(allowed())
