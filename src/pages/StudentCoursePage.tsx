@@ -1,3 +1,4 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { useScreenReadyTiming } from '@/hooks/useScreenReadyTiming'
 import { useState, useEffect, useMemo } from 'react'
 import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom'
@@ -424,6 +425,7 @@ export function StudentCoursePage() {
 function StudentCourseContent({ groupId }: { groupId?: string }) {
   const navigate     = useNavigate()
   const preview      = usePreviewMode()
+  const session = useCoursePreview()
   const { course, modules: programModules, mockExams = [], courseLocks, loading, error } = useStudentCourseProgram(groupId)
   // §288. Замки уже загружены программой курса, не запрашиваем RPC дважды.
   const profileId = useAuthStore(s => s.profile?.id ?? null)
@@ -482,8 +484,9 @@ function StudentCourseContent({ groupId }: { groupId?: string }) {
   )
 
   const [searchParams, setSearchParams] = useSearchParams()
-  const selectedModule = modules.find(m => m.id === searchParams.get('module')) ?? null
+  const selectedModule = modules.find(m => m.id === (session ? session.moduleId : searchParams.get('module'))) ?? null
   function setSelectedModule(mod: ModuleProgress | null) {
+    if (session) return session.selectModule(mod?.id ?? null)
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       if (mod) next.set('module', mod.id)
@@ -495,11 +498,11 @@ function StudentCourseContent({ groupId }: { groupId?: string }) {
 
   function handleViewChange(v: CourseView) {
     setView(v)
-    saveViewPref(v)
+    if (!session) saveViewPref(v)
   }
 
   // Сдача ДЗ и прохождение теста живут на странице темы — сюда ведут все кнопки
-  const openTopic = (topic: TopicProgress) => navigate(`/my-course/${groupId}/topic/${topic.id}`)
+  const openTopic = (topic: TopicProgress) => session ? session.openLesson(topic.id) : navigate(`/my-course/${groupId}/topic/${topic.id}`)
   // §221/§224: бланк, сдача и результат пробника — на его странице; в программе
   // пробники — своим разделом «Пробники» над разделами курса.
   const openMock = (examId: string) => navigate(`/my-course/${groupId}/mock/${examId}`)
@@ -627,9 +630,9 @@ function StudentCourseContent({ groupId }: { groupId?: string }) {
       {/* ── Шапка курса / раздела (ЛК, письмо 15.10) ── */}
       {!activeMod && (
         <>
-          <Link to="/my-course" className="stu-back">
+          {!session && <Link to="/my-course" className="stu-back">
             <ArrowLeft size={15} />Все курсы
-          </Link>
+          </Link>}
           <CourseHero
             title={courseTitle}
             subject={course.subject}
@@ -794,6 +797,7 @@ function StudentCourseContent({ groupId }: { groupId?: string }) {
                 const no = new Map(activeMod.topics.map((t, i) => [t.id, i + 1]))
                 return activeMod.topics.map(t => ({ id: t.id, title: t.title, details: t, tile: lessonTile(t, undefined, undefined, no, demo ? DEMO_LOCK_NOTE : undefined) }))
               })()}
+              onOpen={session?.openLesson}
               hrefFor={id => `/my-course/${groupId}/topic/${id}`}
             />
           )}

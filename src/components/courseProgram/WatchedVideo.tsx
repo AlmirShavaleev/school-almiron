@@ -1,3 +1,4 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { useEffect, useRef, useState } from 'react'
 import { Check, Play } from 'lucide-react'
 import { useVideoWatch } from '@/hooks/useVideoWatch'
@@ -48,6 +49,7 @@ export function WatchedVideo({
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const [live, setLive] = useState<{ maxPositionSec: number; durationSec: number | null } | null>(null)
+  const session = useCoursePreview()
   const playing = useIsActiveVideo(materialId)
   const [posterFailed, setPosterFailed] = useState(false)
 
@@ -58,7 +60,7 @@ export function WatchedVideo({
     itemId: materialId,
     embedUrl: embed,
     // Счёт — только пока плеер живой: снятие плеера = cleanup с flush().
-    enabled: countWatch && playing,
+    enabled: countWatch && !session && playing,
     iframeRef,
     // timeupdate приходит несколько раз в секунду: перерисовываем, только когда
     // позиция сдвинулась на целую секунду или пришла длительность (письмо 19.10).
@@ -75,7 +77,7 @@ export function WatchedVideo({
 
   // Важным событием (сразу keepalive): обычная пачка раз в 30 с умирала вместе с вкладкой.
   function start() {
-    noteUrgentNav('play')
+    if (!session) noteUrgentNav('play')
     setActiveVideo(materialId)
   }
 
@@ -89,7 +91,7 @@ export function WatchedVideo({
             title={title}
             allow={allow ?? 'accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen'}
             allowFullScreen
-            onLoad={() => noteUrgentNav('play-load')}
+            onLoad={() => { if (!session) noteUrgentNav('play-load') }}
             className="h-full w-full"
             data-testid="video-iframe"
           />

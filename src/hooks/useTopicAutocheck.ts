@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCoursePreview } from '@/lib/coursePreview'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import {
-  asFreshStudent,
+  asFreshStudent, AUTOCHECK_MAX_ATTEMPTS, autocheckGrade,
   autocheckErrorMessage,
   parseAutocheckResults,
   parseAutocheckState,
@@ -25,7 +26,7 @@ export interface CheckResult {
  * и проверка ответа (`topic_autocheck_check`). Эталон и решение приходят от
  * сервера только у закрытых задач; у персонала — всегда, поэтому в
  * предпросмотре (`preview`) состояние сбрасывается «как у нового ученика», а
- * проверка не зовётся вовсе.
+ * обычная проверка не вызывается. В сеансе курса доступен вердикт без записи.
  *
  * Ошибка чтения (нет миграции, нет прав) не роняет страницу: `state = null`,
  * блока просто нет.
@@ -33,7 +34,11 @@ export interface CheckResult {
 export function useTopicAutocheck(topicId: string | null | undefined, opts: {
   preview?: boolean; enabled?: boolean; repeatItemId?: string | null
 } = {}) {
-  const { preview = false, enabled = true } = opts
+  const session = useCoursePreview()
+  const lesson = session?.lesson
+  const source = useRef<AutocheckState | null>(null)
+  const preview = !!opts.preview || !!session
+  const enabled = opts.enabled ?? true
   const repeatItemId = preview ? null : opts.repeatItemId
   const [state, setState] = useState<AutocheckState | null>(null)
   const [loading, setLoading] = useState(false)
@@ -54,7 +59,16 @@ export function useTopicAutocheck(topicId: string | null | undefined, opts: {
         if (e) { setError(e.message); setState(null) }
         else {
           const parsed = parseAutocheckState(data)
-          setState(parsed && preview ? asFreshStudent(parsed) : parsed)
+          source.current = parsed
+          if (parsed && lesson) {
+            // Keep only current tasks in the session. Never expose a solution before closure.
+            const fresh = asFreshStudent(parsed)
+            const previous = lesson.autocheck
+            const restored = previous && previous.tasks.length === fresh.tasks.length
+              && previous.tasks.every((task, i) => task.id === fresh.tasks[i].id)
+            lesson.autocheck = restored ? previous : fresh
+            setState(lesson.autocheck)
+          } else setState(parsed && preview ? asFreshStudent(parsed) : parsed)
         }
         setLoading(false)
       },
@@ -66,12 +80,38 @@ export function useTopicAutocheck(topicId: string | null | undefined, opts: {
       },
     )
     return () => { cancelled = true }
-  }, [topicId, enabled, preview, reloadKey, repeatItemId])
+  }, [topicId, enabled, preview, reloadKey, repeatItemId, lesson])
 
   const reload = useCallback(() => setReloadKey(k => k + 1), [])
 
   /** Отправить ответ. Новое состояние урока сервер возвращает тем же вызовом. */
   const check = useCallback(async (taskId: string, answer: string): Promise<CheckResult> => {
+    if (session && lesson && topicId) {
+      const original = source.current?.tasks.find(t => t.id === taskId)
+      const current = lesson.autocheck
+      const task = current?.tasks.find(t => t.id === taskId)
+      if (!original || !current || !task || task.closed) return { ok: false, error: 'Задача недоступна' }
+      const { data, error } = await db.rpc('course_preview_autocheck', {
+        p_course_id: session.courseId, p_topic_id: topicId, p_task_id: taskId, p_answer: answer,
+      })
+      if (error || typeof data !== 'boolean') return { ok: false, error: autocheckErrorMessage(error?.message) }
+      if (lesson.autocheck !== current) return { ok: false, error: 'Состояние изменилось, повторите проверку' }
+      const used = task.attemptsUsed + 1
+      const closed = data || used >= AUTOCHECK_MAX_ATTEMPTS
+      const tasks = current.tasks.map(t => t.id !== taskId ? t : {
+        ...(closed ? original : task), closed, solved: data, attemptsUsed: used,
+        attemptsLeft: AUTOCHECK_MAX_ATTEMPTS - used,
+        answers: [...task.answers, { attemptNo: used, answer: answer.trim(), correct: data }],
+      })
+      const solved = tasks.filter(t => t.solved).length
+      const finished = tasks.every(t => t.closed)
+      lesson.autocheck = {
+        ...current, tasks, solved, closed: tasks.filter(t => t.closed).length, finished,
+        grade: finished ? autocheckGrade(solved, tasks.length) : null,
+      }
+      setState(lesson.autocheck)
+      return { ok: true, correct: data }
+    }
     if (preview) return { ok: false, error: 'В предпросмотре ответы не проверяются' }
     const { data, error: e } = await db.rpc(repeatItemId ? 'student_work_plan_repeat_check' : 'topic_autocheck_check', {
       p_task_id: taskId, p_answer: answer,
@@ -85,7 +125,7 @@ export function useTopicAutocheck(topicId: string | null | undefined, opts: {
     const next = parseAutocheckState((data as Record<string, unknown> | null)?.state)
     if (next) setState(next)
     return { ok: true, correct: (data as Record<string, unknown> | null)?.correct === true }
-  }, [preview, reload, repeatItemId])
+  }, [preview, reload, repeatItemId, lesson, session, topicId])
 
   return { state, loading, error, reload, check }
 }

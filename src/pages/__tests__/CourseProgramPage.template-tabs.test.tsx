@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 
 /**
@@ -42,8 +42,9 @@ const COURSES = [
   course({ id: 'plain', title: 'Обычный курс' }),
 ]
 
+const previewAccess = vi.hoisted(() => vi.fn(() => false))
 vi.mock('@/lib/supabase', () => ({
-  supabase: { from: () => makeChain({ data: [], error: null }), rpc: () => Promise.resolve({ data: [], error: null }) },
+  supabase: { from: () => makeChain({ data: [], error: null }), rpc: (name: string) => Promise.resolve({ data: name === 'can_preview_course' ? previewAccess() : [], error: null }) },
 }))
 
 vi.mock('@/store/authStore', () => ({
@@ -84,6 +85,19 @@ function renderAt(url: string) {
 }
 
 const tabNames = () => screen.getAllByRole('tab').map(t => t.textContent)
+
+it.each(['lonely', 'c11a'])('предпросмотр рядом с учебным планом, возврат в исходную вкладку (%s)', async id => {
+  previewAccess.mockReturnValueOnce(true)
+  renderAt('/course-program?courseId=' + id + '&tab=program')
+  const open = await screen.findByRole('button', { name: 'Предпросмотр курса' })
+  expect(open.parentElement).toBe(screen.getByTestId('course-study-plan-link').parentElement)
+  fireEvent.click(open)
+  expect(screen.getByText('Режим предпросмотра.')).toBeInTheDocument()
+  // Access revoked after the initial check: do not mount the student screen.
+  expect(await screen.findByRole('alert')).toHaveTextContent('подтвердить доступ')
+  fireEvent.click(screen.getByText('Выйти из предпросмотра'))
+  expect(screen.getByRole('tab', { name: 'Сроки и статистика' })).toHaveAttribute('aria-selected', 'true')
+})
 
 describe('Каркас курса без ученических вкладок (§174)', () => {
   it('на каркасе нет вкладок «Домашние задания», «Ученики»; «Проверочные и контрольные» — есть', () => {

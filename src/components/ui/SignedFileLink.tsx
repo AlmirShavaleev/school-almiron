@@ -1,3 +1,4 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { useState } from 'react'
 import {
   extractStoragePath, fileNameFromStoragePath, getSignedFileUrl, isTopicPdfPath,
@@ -37,6 +38,7 @@ interface Props {
  * at click time (not at render) so URLs never go stale in long-lived lists.
  */
 export function SignedFileLink({ bucket, url, className, title, children, onClick, download, sensitive = false }: Props) {
+  const session = useCoursePreview()
   const [busy, setBusy] = useState(false)
 
   // A restored tab must reopen the object under the current session, not replay a JWT.
@@ -50,7 +52,7 @@ export function SignedFileLink({ bucket, url, className, title, children, onClic
           className={className} title={title} onClick={e => {
             e.stopPropagation()
             onClick?.(e)
-            noteUrgentNav('file-open:pdf')
+            if (!session) noteUrgentNav('file-open:pdf')
           }}>
           {children}
         </a>
@@ -85,7 +87,7 @@ export function SignedFileLink({ bucket, url, className, title, children, onClic
         // 15.11: на телефоне файл во второй вкладке (PDF теории) — главный
         // подозреваемый в выгрузке урока из памяти; рядом с `evicted` видно,
         // открывали ли перед этим файл и какой.
-        noteUrgentNav(`file-open:${fileExtLabel(url)}`)
+        if (!session) noteUrgentNav(`file-open:${fileExtLabel(url)}`)
         if (fileTab && !fileTab.closed) fileTab.location.replace(signed)
         else if (!fileTab) window.location.assign(signed)
         return

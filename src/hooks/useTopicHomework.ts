@@ -1,3 +1,4 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { record } from '@/lib/perf/rum'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
@@ -42,7 +43,8 @@ import {
 export function useTopicHomework(topicId: string | null, options: {
   preview?: boolean; timedStudent?: boolean; workPlanRepeatItemId?: string | null
 } = {}) {
-  const preview = !!options.preview
+  const coursePreview = !!useCoursePreview()
+  const preview = !!options.preview || coursePreview
   const profile = useAuthStore(s => s.profile)
   const timedStudent = !!options.timedStudent && !preview && profile?.role === 'student'
   const repeatItemId = !preview && profile?.role === 'student' ? options.workPlanRepeatItemId : null
@@ -140,7 +142,7 @@ export function useTopicHomework(topicId: string | null, options: {
       // прячет RLS ученика), а персоналу RLS его отдаёт — без этой строки
       // учитель видел бы задание, которого у учеников нет. У ученика ничего не
       // меняется: неопубликованное к нему и так не приходит.
-      const hw = preview && (hwRow as { is_published?: boolean } | null)?.is_published === false ? null : hwRow
+      const hw = preview && !coursePreview && (hwRow as { is_published?: boolean } | null)?.is_published === false ? null : hwRow
 
       applyHomework((hw as TopicHomeworkRow) ?? null)
       if (!hw) {
@@ -220,7 +222,7 @@ export function useTopicHomework(topicId: string | null, options: {
     if (timedStudent) void loadTimedStudent()
     else void load()
     return () => { cancelled = true }
-  }, [topicId, tick, preview, timedStudent, repeatItemId, applyHomework, applyFiles])
+  }, [topicId, tick, preview, coursePreview, timedStudent, repeatItemId, applyHomework, applyFiles])
 
   // ── преподаватель ──────────────────────────────────────────
 

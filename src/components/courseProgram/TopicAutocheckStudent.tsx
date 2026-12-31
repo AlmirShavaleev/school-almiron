@@ -1,3 +1,4 @@
+import { useCoursePreview } from '@/lib/coursePreview'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
@@ -42,6 +43,7 @@ export function TopicAutocheckStudent({
   /** Предпросмотр персонала: поле и кнопка выключены, ничего не отправляется. */
   preview?: boolean
 }) {
+  const session = useCoursePreview()
   const total = state.total || state.tasks.length
   const pct = total > 0 ? Math.round((100 * state.solved) / total) : 0
 
@@ -67,12 +69,13 @@ export function TopicAutocheckStudent({
       {state.tasks.length === 0 ? (
         <p className="text-sm text-graphite-500">Задачи ещё не добавлены.</p>
       ) : (
-        <TaskStepper tasks={state.tasks} onCheck={onCheck} preview={preview} />
+        <TaskStepper tasks={state.tasks} onCheck={onCheck} preview={preview && !session} />
       )}
 
       <p className="text-[13px] leading-snug text-graphite-500">
         На каждую задачу {AUTOCHECK_MAX_ATTEMPTS} попытки. После верного ответа или третьей ошибки открывается решение.
-        Оценка — доля решённых задач по 100-балльной шкале; она попадёт в журнал, когда закрыты все задачи.
+        {session ? 'В предпросмотре оценка не попадёт в журнал.' :
+          'Оценка — доля решённых задач по 100-балльной шкале; она попадёт в журнал, когда закрыты все задачи.'}
       </p>
     </section>
   )

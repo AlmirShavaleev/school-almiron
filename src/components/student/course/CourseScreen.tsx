@@ -251,9 +251,10 @@ function lessonBadge(tile: LessonTile, details?: LessonDetails) {
   return 'Урок открыт'
 }
 
-export function LessonTiles({ lessons, hrefFor }: {
+export function LessonTiles({ lessons, hrefFor, onOpen }: {
   lessons: Array<{ id: string; title: string; tile: LessonTile; details?: LessonDetails }>
   hrefFor: (id: string) => string
+  onOpen?: (id: string) => void
 }) {
   const [tip, setTip] = useState<string | null>(null)
   useEffect(() => {
@@ -313,6 +314,7 @@ export function LessonTiles({ lessons, hrefFor }: {
                 {body}
               </button>
             ) : (
+              onOpen ? <button type="button" className="stu-lesson-card stu-focus text-left" data-state={l.tile.state} data-overdue={l.tile.overdue || undefined} onClick={() => onOpen(l.id)}>{body}</button> :
               <Link to={hrefFor(l.id)} className="stu-lesson-card stu-focus" data-state={l.tile.state} data-overdue={l.tile.overdue || undefined}>{body}</Link>
             )}
             {tip === l.id && l.tile.tip && (
